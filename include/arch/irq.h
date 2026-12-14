@@ -8,13 +8,21 @@
  *
  * Visibility: Layer 0 (arch/, soc/) and Layer 2 (kernel/) overrides.
  *
- * Architecture exception handlers (SysTick_Handler, PendSV_Handler fallback,
- * SVC_Handler) route through these weak hooks rather than hardcoding Layer 2
- * scheduler or syscall symbols. Default empty implementations live in arch/
- * so bare-metal and zero-kernel builds link cleanly.
+ * Architecture exception handlers (SysTick_Handler, SVC_Handler) route through
+ * these weak hooks rather than hardcoding Layer 2 time or syscall symbols.
+ * Default empty implementations live in arch/ so bare-metal and zero-kernel
+ * builds link cleanly.
  */
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 void __arch_on_tick(void);
-void __arch_on_reschedule(void);
 void __arch_on_syscall(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* ARCH_IRQ_H */

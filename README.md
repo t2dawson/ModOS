@@ -35,7 +35,7 @@ modOS/
 ├── soc/        # Layer 0 BSP: SoC MMIO register maps & stateless primitives (lm3s6965/)
 ├── boards/     # Layer 0 BSP: board.cmake, board_config.h, linker.ld (lm3s6965evb/)
 ├── runtime/    # Layer 0 BSP: language-agnostic .data/.bss + .mod_init startup (runtime.c)
-├── hal/        # Layer 1: exclusive system HALs (cpu/, mem/) & multi-instance bus HALs (uart/)
+├── hal/        # Layer 1: exclusive system HALs (cpu/, mem/, timer/) & multi-instance bus HALs (uart/)
 ├── kernel/     # Layer 2: boot_rtos/, boot_baremetal/, bus/, time/, sched_rr/, device/, io/
 ├── drivers/    # Layer 3: bus-agnostic device drivers (console/ — zero silicon/HAL includes)
 ├── examples/   # Layer 4: isolated user applications (+ standalone build/sdk/ export)
@@ -61,6 +61,14 @@ sudo apt install -y gcc-arm-none-eabi cmake qemu-system-arm
 
 ```bash
 cmake -B build -DMOD_CONFIG=configs/lm3s6965_rtos.conf
+cmake --build build
+qemu-system-arm -M lm3s6965evb -nographic -icount shift=3 -kernel build/kernel.elf
+```
+
+To enable **Stage 3 Tickless Idle** (suppressing redundant periodic `SysTick` interrupts while tasks sleep or block):
+
+```bash
+cmake -B build -DMOD_CONFIG=configs/lm3s6965_rtos.conf -DCONFIG_TICKLESS_IDLE=ON
 cmake --build build
 qemu-system-arm -M lm3s6965evb -nographic -icount shift=3 -kernel build/kernel.elf
 ```

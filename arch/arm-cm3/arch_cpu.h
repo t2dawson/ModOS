@@ -6,16 +6,25 @@
  *
  * Layer 0 Architecture Primitives: ARM Cortex-M3 (ARMv7-M).
  *
- * Layer boundary: Uses ONLY standard C freestanding headers (<stdint.h>,
- * <stddef.h>). ZERO includes from hal/, kernel/, drivers/, or examples/.
+ * Layer boundary: Uses ONLY standard C freestanding headers (<stdbool.h>,
+ * <stddef.h>, <stdint.h>) and "modos_autoconf.h". ZERO includes from hal/,
+ * kernel/, drivers/, or examples/.
  *
  * Design choice: Timer interrupts invoke a runtime callback pointer
  * (s_timer_cb) registered via __arch_timer_start(), avoiding hardcoded
  * cross-layer symbol references (such as sched_tick) in Layer 0.
+ * All timer primitives remain 100% stateless and cycle-only.
  */
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+
+#include "modos_autoconf.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /* A. ARMv7-M core register layouts (mini-CMSIS) and bitfields. */
 
@@ -62,13 +71,18 @@ typedef struct {
 #define SYSTICK ((systick_regs_t *)0xE000E010UL)
 #define NVIC    ((nvic_regs_t *)0xE000E100UL)
 
+#define SCB_ICSR_PENDSTCLR_Msk    (1UL << 25) /* Bit 25: Clear pending SysTick. */
+#define SCB_ICSR_PENDSTSET_Msk    (1UL << 26) /* Bit 26: SysTick pending status. */
 #define SCB_ICSR_PENDSVSET_Msk    (1UL << 28) /* Bit 28: Set PendSV pending state. */
 #define SYSTICK_CSR_ENABLE_Msk    (1UL << 0)  /* Bit 0: Enable SysTick counter. */
 #define SYSTICK_CSR_TICKINT_Msk   (1UL << 1)  /* Bit 1: Enable SysTick exception. */
 #define SYSTICK_CSR_CLKSOURCE_Msk (1UL << 2)  /* Bit 2: Use core processor clock. */
 #define SYSTICK_CSR_COUNTFLAG_Msk (1UL << 16) /* Bit 16: 1 if counted to 0. */
 #define SYSTICK_RVR_MAX           0x00FFFFFFUL
-#define ARCH_TIMER_MAX_RELOAD     SYSTICK_RVR_MAX
+/* Maximum single SysTick period in cycles (2^24 = 0x01000000 = 16,777,216). */
+#define ARCH_TIMER_MAX_CYCLES     (SYSTICK_RVR_MAX + 1UL)
+/* Signal include/arch/timer.h that timer primitives are static inline here. */
+#define ARCH_TIMER_INLINE_IMPL    1
 
 /* Negative ARMv7-M system exception numbers matching CMSIS convention. */
 typedef enum {
@@ -140,18 +154,46 @@ static inline void __arch_trigger_context_switch(void)
 	__arch_trigger_reschedule();
 }
 
-static inline void __arch_timer_start(uint32_t reload, void (*on_tick)(void))
+static inline uint32_t __arch_timer_freq_hz(void)
 {
-	/* Register runtime tick callback before enabling SysTick interrupts. */
-	s_timer_cb = on_tick;
+	/* SysTick runs at the core processor clock configured via CONFIG_SYSCLK_HZ. */
+	return (uint32_t)CONFIG_SYSCLK_HZ;
+}
 
-	/* Halt SysTick, program reload period, clear CVR, then start with IRQ. */
+static inline uint32_t _arch_cycles_to_rvr(uint32_t cycles)
+{
+	/* SysTick fires every (RVR + 1) cycles; clamp cleanly to [1, ARCH_TIMER_MAX_CYCLES]. */
+	if (cycles == 0UL) {
+		cycles = 1UL;
+	} else if (cycles > ARCH_TIMER_MAX_CYCLES) {
+		cycles = ARCH_TIMER_MAX_CYCLES;
+	}
+
+	return cycles - 1UL;
+}
+
+static inline void _arch_systick_arm(uint32_t cycles)
+{
+	/* Halt SysTick, program (cycles - 1) reload, clear CVR/COUNTFLAG, then enable. */
 	SYSTICK->CSR = 0U;
-	SYSTICK->RVR = reload;
+	SYSTICK->RVR = _arch_cycles_to_rvr(cycles);
 	SYSTICK->CVR = 0U;
 	SYSTICK->CSR = SYSTICK_CSR_ENABLE_Msk |
 	               SYSTICK_CSR_TICKINT_Msk |
 	               SYSTICK_CSR_CLKSOURCE_Msk;
+}
+
+static inline void __arch_timer_start(uint32_t cycles, void (*on_tick)(void))
+{
+	/* Register runtime tick callback before enabling SysTick interrupts. */
+	s_timer_cb = on_tick;
+	_arch_systick_arm(cycles);
+}
+
+static inline void __arch_timer_resume(uint32_t cycles)
+{
+	/* Resume periodic SysTick ticks without overwriting s_timer_cb. */
+	_arch_systick_arm(cycles);
 }
 
 static inline void __arch_handle_timer_irq(void)
@@ -162,27 +204,52 @@ static inline void __arch_handle_timer_irq(void)
 	}
 }
 
-static inline void __arch_timer_oneshot(uint32_t reload)
+static inline void __arch_timer_oneshot(uint32_t cycles)
 {
-	/* Stage 3 tickless hook: program next SysTick expiry interval (24-bit max). */
-	if (reload > SYSTICK_RVR_MAX) {
-		reload = SYSTICK_RVR_MAX;
-	}
-
-	SYSTICK->CSR = 0U;
-	SYSTICK->RVR = reload;
-	SYSTICK->CVR = 0U;
-	SYSTICK->CSR = SYSTICK_CSR_ENABLE_Msk |
-	               SYSTICK_CSR_TICKINT_Msk |
-	               SYSTICK_CSR_CLKSOURCE_Msk;
+	/*
+	 * Arm single-shot cycle interval without overwriting s_timer_cb.
+	 * On Cortex-M3, SysTick hardware auto-reloads and is halted on wake via
+	 * __arch_timer_stop_and_elapsed() before a second wrap occurs.
+	 */
+	_arch_systick_arm(cycles);
 }
 
-static inline uint32_t __arch_timer_elapsed_cycles(void)
+static inline uint32_t __arch_timer_stop_and_elapsed(void)
 {
-	/* SysTick counts down from RVR to 0; elapsed cycles = RVR - current CVR. */
+	/*
+	 * 1. Snapshot programmed reload, halt SysTick so CVR freezes, then read
+	 *    CSR (COUNTFLAG), SCB->ICSR (PENDSTSET), and frozen CVR.
+	 */
 	uint32_t rvr = SYSTICK->RVR & SYSTICK_RVR_MAX;
+	SYSTICK->CSR = 0U;
+	uint32_t csr = SYSTICK->CSR;
+	uint32_t icsr = SCB->ICSR;
 	uint32_t cvr = SYSTICK->CVR & SYSTICK_RVR_MAX;
-	return (rvr >= cvr) ? (rvr - cvr) : 0U;
+
+	/* 2. Detect wrap via either SysTick COUNTFLAG or NVIC/SCB pending bit. */
+	bool wrapped = ((csr & SYSTICK_CSR_COUNTFLAG_Msk) != 0U) ||
+	               ((icsr & SCB_ICSR_PENDSTSET_Msk) != 0U);
+
+	/*
+	 * 3. Clear any pending SysTick exception so boundary wraps are never
+	 *    double-counted after unmasking IRQs, and clear CVR for next arming.
+	 */
+	SCB->ICSR = SCB_ICSR_PENDSTCLR_Msk;
+	SYSTICK->CVR = 0U;
+	__asm volatile ("dsb\nisb" ::: "memory");
+
+	/*
+	 * 4. Compute elapsed cycles safely:
+	 *    - If CVR == 0 and !wrapped, counter had not decremented yet -> 0.
+	 *    - If CVR == 0 and wrapped, counter finished one full (RVR + 1) period.
+	 *    - If CVR > 0 and wrapped, add full (RVR + 1) period to current reload delta.
+	 */
+	if (cvr == 0U) {
+		return wrapped ? (rvr + 1U) : 0U;
+	}
+
+	uint32_t since_load = (rvr >= cvr) ? (rvr - cvr) : 0U;
+	return wrapped ? ((rvr + 1U) + since_load) : since_load;
 }
 
 static inline uintptr_t *__arch_stack_init(uintptr_t *stack_top,
@@ -215,7 +282,8 @@ static inline uintptr_t *__arch_stack_init(uintptr_t *stack_top,
 	return sp;
 }
 
-/* Implemented in arch/arm-cm3/context.s to launch the first ready task. */
-extern __attribute__((noreturn)) void __arch_start_first_task(void);
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* ARCH_ARM_CM3_CPU_H */

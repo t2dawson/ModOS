@@ -634,6 +634,13 @@ function(modos_validate_config)
             "Invalid configuration: scheduler modules (PROVIDES SCHED) require MOD_KERNEL=rtos (got MOD_KERNEL='${MOD_KERNEL}').")
     endif()
 
+    # 6b. Tickless idle capability guard (CONFIG_TICKLESS_IDLE -> PROVIDES TIME)
+    _modos_has_cap(TIME _has_time)
+    if(CONFIG_TICKLESS_IDLE AND NOT _has_time)
+        message(FATAL_ERROR
+            "Invalid configuration: CONFIG_TICKLESS_IDLE=ON requires a module declaring PROVIDES TIME.")
+    endif()
+
     # 7. Application or Loader requirement
     get_property(_layer4_mods GLOBAL PROPERTY MODOS_LAYER4_MODULES)
     if(NOT _layer4_mods AND NOT CONFIG_ENABLE_LOADER)
@@ -671,6 +678,11 @@ function(modos_stage_passthru_headers)
         if(NOT _has_hal_cpu OR NOT _has_hal_timer OR NOT _has_hal_mem)
             file(MAKE_DIRECTORY "${_pt}")
             file(CREATE_LINK "${_arch_dir}" "${_pt}/arch" SYMBOLIC)
+        endif()
+        if(NOT _has_hal_cpu)
+            file(MAKE_DIRECTORY "${_pt}/arch_inc")
+            file(CREATE_LINK "${CMAKE_SOURCE_DIR}/include/arch/context.h"
+                "${_pt}/arch_inc/context.h" SYMBOLIC)
         endif()
         if(NOT _has_hal_cpu OR NOT _has_hal_timer)
             file(MAKE_DIRECTORY "${_pt}")

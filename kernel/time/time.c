@@ -3,9 +3,10 @@
  *
  * Layer 2 Modular Timekeeping Subsystem (kernel/time/time.c).
  *
- * Layer boundary: Includes ONLY common/module.h, Layer 1 HAL (hal/hal_cpu.h),
- * and Layer 2 time/config contracts (kernel_config.h, internal/time.h,
- * public/time.h). ZERO arch/, soc/, or scheduler (`sched.h`) includes.
+ * Layer boundary: Includes ONLY common/module.h, Layer 1 HAL (hal/hal_cpu.h,
+ * hal/hal_timer.h), and Layer 2 time/config contracts (kernel_config.h,
+ * internal/time.h, public/time.h). ZERO arch/, soc/, or scheduler (`sched.h`)
+ * includes.
  *
  * Design highlights:
  *   - Decoupled tick listeners (`MAX_TICK_LISTENERS = 4`): notifies registered
@@ -14,12 +15,16 @@
  *     via its exact 32-bit-division algebraic identity (zero libgcc `__aeabi_uldivmod`
  *     under `-nostdlib`), returning immediately when `ms == 0U`.
  *   - Chunks sleeps > `MOD_MAX_SLEEP_TICKS` to preserve signed rollover comparisons.
+ *   - Tickless sleep (`k_time_tickless_sleep` / `k_time_advance`): arms Layer 1
+ *     oneshot hardware timer with IRQs masked, executes WFI, reconciles elapsed
+ *     ticks, and advances `system_ticks` + listeners atomically.
  */
 #include <stddef.h>
 #include <stdint.h>
 
 #include "common/module.h"
 #include "hal/hal_cpu.h"
+#include "hal/hal_timer.h"
 #include "kernel/internal/kernel_config.h"
 #include "kernel/internal/time.h"
 #include "kernel/public/time.h"
@@ -88,6 +93,66 @@ static void time_on_tick(void)
 	}
 }
 
+static void time_advance(mod_tick_t elapsed_ticks)
+{
+	if (elapsed_ticks == 0U) {
+		return;
+	}
+
+	/*
+	 * Update system_ticks atomically (required for 64-bit CONFIG_64BIT_TICKS
+	 * on 32-bit CPUs) and notify listeners with strictly ordered timestamps.
+	 */
+	hal_irq_state_t key = hal_irq_save();
+	mod_tick_t now = system_ticks + elapsed_ticks;
+	system_ticks = now;
+
+	for (size_t i = 0U; i < s_listener_count; ++i) {
+		s_listeners[i](now);
+	}
+	hal_irq_restore(key);
+}
+
+static void time_tickless_sleep(mod_tick_t requested_ticks)
+{
+	if (requested_ticks == 0U) {
+		return;
+	}
+
+	/*
+	 * Mask IRQs across oneshot arming -> WFI -> exit reconciliation so a
+	 * timer wrap or early external IRQ cannot fire between stop/resume and
+	 * double-count or miss a wakeup. On ARMv7-M, WFI wakes on pending IRQs
+	 * even when PRIMASK=1.
+	 */
+	hal_irq_state_t key = hal_irq_save();
+	uint32_t max_hw = hal_timer_max_sleep_ticks();
+	if (max_hw == 0U) {
+		hal_irq_restore(key);
+		return;
+	}
+
+	uint32_t req = (requested_ticks > (mod_tick_t)max_hw)
+	               ? max_hw
+	               : (uint32_t)requested_ticks;
+
+	uint32_t pre_ticks = hal_timer_enter_tickless(req);
+	if (pre_ticks > 0U) {
+		/* Whole tick(s) already accrued before sleep; skip WFI and advance. */
+		time_advance((mod_tick_t)pre_ticks);
+		hal_irq_restore(key);
+		return;
+	}
+
+	hal_cpu_idle();
+
+	uint32_t elapsed = hal_timer_exit_tickless();
+	if (elapsed > 0U) {
+		time_advance((mod_tick_t)elapsed);
+	}
+	hal_irq_restore(key);
+}
+
 static void time_sleep_ms(uint32_t ms)
 {
 	if (ms == 0U) {
@@ -120,10 +185,27 @@ static void time_sleep_ms(uint32_t ms)
 		if (s_sleep_hook != NULL) {
 			s_sleep_hook(target);
 		} else {
+#if defined(CONFIG_TICKLESS_IDLE) && CONFIG_TICKLESS_IDLE
+			/*
+			 * Single-threaded bare-metal tickless sleep: guard deadline check
+			 * and oneshot WFI entry under IRQ masking until `target` arrives.
+			 */
+			for (;;) {
+				hal_irq_state_t key = hal_irq_save();
+				mod_s_tick_t diff = (mod_s_tick_t)(target - time_get_ticks());
+				if (diff <= 0) {
+					hal_irq_restore(key);
+					break;
+				}
+				time_tickless_sleep((mod_tick_t)diff);
+				hal_irq_restore(key);
+			}
+#else
 			/* Single-threaded bare-metal mode: sleep in WFI between ticks. */
 			while ((mod_s_tick_t)(time_get_ticks() - target) < 0) {
 				hal_cpu_idle();
 			}
+#endif
 		}
 
 		remaining -= (uint64_t)chunk;
@@ -143,5 +225,7 @@ MOD_FUNC_IMPL(__arch_on_tick, time_on_tick);
 #endif
 MOD_FUNC_IMPL(k_time_register_listener, time_register_listener);
 MOD_FUNC_IMPL(k_time_register_sleep_hook, time_register_sleep_hook);
+MOD_FUNC_IMPL(k_time_advance, time_advance);
+MOD_FUNC_IMPL(k_time_tickless_sleep, time_tickless_sleep);
 MOD_FUNC_IMPL(os_get_ticks, time_get_ticks);
 MOD_FUNC_IMPL(os_sleep_ms, time_sleep_ms);

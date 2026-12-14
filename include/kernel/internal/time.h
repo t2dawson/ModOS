@@ -13,7 +13,8 @@
  *   `kernel/time` never includes `kernel/internal/sched.h` or hardcodes calls
  *   to `sched_tick()`. Instead, any scheduler or kernel subsystem registers a
  *   `k_tick_listener_t` callback (and optional `k_sleep_hook_t` blocking hook)
- *   during initialization.
+ *   during initialization, and tickless idle advances time through
+ *   `k_time_tickless_sleep()` / `k_time_advance()`.
  */
 
 #include "kernel/public/time.h"
@@ -31,6 +32,12 @@ typedef void (*k_sleep_hook_t)(mod_tick_t wake_tick);
 int k_time_register_listener(k_tick_listener_t cb);
 void k_time_register_sleep_hook(k_sleep_hook_t hook);
 
+/* Advance system_ticks by `elapsed_ticks` and notify all tick listeners. */
+void k_time_advance(mod_tick_t elapsed_ticks);
+
+/* Enter hardware oneshot WFI for up to `requested_ticks` and advance time. */
+void k_time_tickless_sleep(mod_tick_t requested_ticks);
+
 #else
 
 static inline int k_time_register_listener(k_tick_listener_t cb)
@@ -42,6 +49,16 @@ static inline int k_time_register_listener(k_tick_listener_t cb)
 static inline void k_time_register_sleep_hook(k_sleep_hook_t hook)
 {
 	(void)hook;
+}
+
+static inline void k_time_advance(mod_tick_t elapsed_ticks)
+{
+	(void)elapsed_ticks;
+}
+
+static inline void k_time_tickless_sleep(mod_tick_t requested_ticks)
+{
+	(void)requested_ticks;
 }
 
 #endif /* MOD_HAS_TIME */

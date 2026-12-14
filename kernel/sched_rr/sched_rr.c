@@ -12,8 +12,11 @@
  *     .mod_init.4 (MOD_INIT_APP) phase before os_boot_entry() runs, and
  *     registers rr_sched_tick / rr_sched_sleep_until with kernel/time via
  *     k_time_register_listener() when MOD_HAS_TIME == 1.
- *   - Bridges PendSV reschedule through Layer 1 hal_on_reschedule() (and binds
- *     Layer 0's weak __arch_on_reschedule directly when MOD_HAS_HAL_CPU == 0).
+ *   - Registers rr_on_reschedule() downward via hal_set_reschedule_cb() and
+ *     publishes active/next hal_context_t handles via hal_context_set_cur() /
+ *     hal_context_set_next() without exposing TCB globals to Layer 0.
+ *   - Supports tickless idle (`CONFIG_TICKLESS_IDLE`) via sched_next_wake_tick()
+ *     lookahead and k_time_tickless_sleep() inside idle_task().
  *   - Maintains a monotonic fallback_ticks counter when MOD_HAS_TIME == 0.
  *   - Binds all public/internal entry points via MOD_FUNC_IMPL (zero wrapper
  *     overhead even at -O0).
@@ -30,9 +33,12 @@
 #include "kernel/public/task.h"
 #include "kernel/public/time.h"
 
-/* Global TCB pointers consumed by Layer 0 assembly context switch (sp at offset 0). */
-tcb_t *volatile current_tcb;
-tcb_t *volatile next_tcb;
+/* File-private TCB pointers; Layer 0 receives only opaque hal_context_t handles. */
+static tcb_t *volatile current_tcb = NULL;
+static tcb_t *volatile next_tcb = NULL;
+
+_Static_assert(offsetof(tcb_t, ctx) == 0U && offsetof(hal_context_t, sp) == 0U,
+               "tcb_t.ctx.sp must sit at offset 0");
 
 static tcb_t tasks[CONFIG_MAX_TASKS];
 static uint8_t idle_stack[CONFIG_IDLE_STACK_SIZE] __attribute__((aligned(8)));
@@ -40,11 +46,52 @@ static uint8_t task_stacks[CONFIG_MAX_TASKS - 1][CONFIG_TASK_STACK_SIZE]
 __attribute__((aligned(CONFIG_TASK_STACK_SIZE)));
 static bool sched_initialized = false;
 
+static void rr_sched_tick(mod_tick_t now);
+static void rr_sched_sleep_until(mod_tick_t wake_tick);
+static sched_wait_t rr_sched_next_wake_tick(mod_tick_t *out_wake_tick);
+
 static void idle_task(void)
 {
+#if defined(CONFIG_TICKLESS_IDLE) && CONFIG_TICKLESS_IDLE && \
+    defined(MOD_HAS_TIME) && MOD_HAS_TIME
+	for (;;) {
+		/*
+		 * Mask IRQs across readiness/deadline inspection and oneshot WFI entry
+		 * so an ISR wakeup cannot slip in before sleep. On ARMv7-M, WFI wakes
+		 * on enabled pending IRQs even when PRIMASK=1.
+		 */
+		hal_irq_state_t key = hal_irq_save();
+		mod_tick_t next_wake = 0U;
+		sched_wait_t wait = rr_sched_next_wake_tick(&next_wake);
+
+		if (wait == SCHED_WAIT_IMMEDIATE) {
+			hal_trigger_reschedule();
+			hal_irq_restore(key);
+			continue;
+		}
+
+		mod_tick_t delta;
+		if (wait == SCHED_WAIT_DEADLINE) {
+			mod_s_tick_t diff = (mod_s_tick_t)(next_wake - os_get_ticks());
+			if (diff <= 0) {
+				rr_sched_tick(os_get_ticks());
+				hal_irq_restore(key);
+				continue;
+			}
+			delta = (mod_tick_t)diff;
+		} else {
+			/* SCHED_WAIT_INDEFINITE: sleep maximum span until an IRQ wakes CPU. */
+			delta = (mod_tick_t)MOD_MAX_SLEEP_TICKS;
+		}
+
+		k_time_tickless_sleep(delta);
+		hal_irq_restore(key);
+	}
+#else
 	for (;;) {
 		hal_cpu_idle();
 	}
+#endif
 }
 
 static void task_exit(void)
@@ -62,7 +109,7 @@ static void task_exit(void)
 
 static tcb_t *rr_sched_pick_next(void)
 {
-	uint8_t idx = current_tcb->id;
+	uint8_t idx = (current_tcb != NULL) ? current_tcb->id : 0U;
 
 	/*
 	 * Scan user task slots 1..CONFIG_MAX_TASKS-1 round-robin using conditional
@@ -87,13 +134,12 @@ static void rr_on_reschedule(void)
 {
 	tcb_t *chosen = rr_sched_pick_next();
 	next_tcb = chosen;
-	if (next_tcb != current_tcb) {
-		hal_mem_switch(&next_tcb->mem);
+	hal_context_set_next(&chosen->ctx);
+	if (chosen != current_tcb) {
+		hal_mem_switch(&chosen->mem);
+		current_tcb = chosen;
 	}
 }
-
-static void rr_sched_tick(mod_tick_t now);
-static void rr_sched_sleep_until(mod_tick_t wake_tick);
 
 static void rr_sched_init(void)
 {
@@ -111,7 +157,7 @@ static void rr_sched_init(void)
 	tasks[0].mem.stack_base = (uintptr_t)idle_stack;
 	tasks[0].mem.stack_size = sizeof(idle_stack);
 	tasks[0].mem.page_table_root = 0U;
-	tasks[0].sp = hal_stack_init(
+	tasks[0].ctx.sp = hal_stack_init(
 		(uintptr_t *)(idle_stack + sizeof(idle_stack)), idle_task, task_exit);
 	tasks[0].state = TASK_READY;
 	tasks[0].wake_tick = 0U;
@@ -120,6 +166,9 @@ static void rr_sched_init(void)
 
 	current_tcb = &tasks[0];
 	next_tcb = current_tcb;
+	hal_set_reschedule_cb(rr_on_reschedule);
+	hal_context_set_cur(&current_tcb->ctx);
+	hal_context_set_next(&next_tcb->ctx);
 }
 
 static int rr_sched_create_task(hal_task_entry_t entry)
@@ -140,7 +189,7 @@ static int rr_sched_create_task(hal_task_entry_t entry)
 			tasks[i].mem.stack_base = (uintptr_t)stack;
 			tasks[i].mem.stack_size = CONFIG_TASK_STACK_SIZE;
 			tasks[i].mem.page_table_root = 0U;
-			tasks[i].sp = hal_stack_init(
+			tasks[i].ctx.sp = hal_stack_init(
 				(uintptr_t *)(stack + CONFIG_TASK_STACK_SIZE), entry, task_exit);
 			tasks[i].state = TASK_READY;
 			tasks[i].wake_tick = 0U;
@@ -173,7 +222,7 @@ static void rr_sched_tick(mod_tick_t now)
 
 static void rr_sched_sleep_until(mod_tick_t wake_tick)
 {
-	if (current_tcb == &tasks[0]) {
+	if (current_tcb == NULL || current_tcb == &tasks[0]) {
 		return;
 	}
 
@@ -189,6 +238,41 @@ static void rr_sched_yield(void)
 {
 	/* Keep current_tcb in TASK_READY and immediately request a PendSV rotation. */
 	hal_trigger_reschedule();
+}
+
+static sched_wait_t rr_sched_next_wake_tick(mod_tick_t *out_wake_tick)
+{
+	bool found_sleeping = false;
+	mod_tick_t best_wake = 0U;
+
+	/*
+	 * Scan user slots 1..CONFIG_MAX_TASKS-1 (excluding idle tasks[0]):
+	 *   - Any TASK_READY task demands an immediate reschedule.
+	 *   - Among TASK_SLEEPING tasks, track earliest wake_tick using
+	 *     rollover-safe signed subtraction `(mod_s_tick_t)(a - b) < 0`.
+	 */
+	for (uint32_t i = 1U; i < CONFIG_MAX_TASKS; ++i) {
+		if (tasks[i].state == TASK_READY) {
+			return SCHED_WAIT_IMMEDIATE;
+		}
+
+		if (tasks[i].state == TASK_SLEEPING) {
+			if (!found_sleeping ||
+			    (mod_s_tick_t)(tasks[i].wake_tick - best_wake) < 0) {
+				best_wake = tasks[i].wake_tick;
+				found_sleeping = true;
+			}
+		}
+	}
+
+	if (!found_sleeping) {
+		return SCHED_WAIT_INDEFINITE;
+	}
+
+	if (out_wake_tick != NULL) {
+		*out_wake_tick = best_wake;
+	}
+	return SCHED_WAIT_DEADLINE;
 }
 
 #if !defined(MOD_HAS_TIME) || !MOD_HAS_TIME
@@ -211,6 +295,10 @@ static __attribute__((noreturn)) void rr_sched_start(uint32_t tick_hz)
 	current_tcb = rr_sched_pick_next();
 	next_tcb = current_tcb;
 
+	hal_set_reschedule_cb(rr_on_reschedule);
+	hal_context_set_cur(&current_tcb->ctx);
+	hal_context_set_next(&next_tcb->ctx);
+
 	hal_cpu_init();
 	hal_mem_switch(&current_tcb->mem);
 #if defined(MOD_HAS_TIME) && MOD_HAS_TIME
@@ -223,16 +311,6 @@ static __attribute__((noreturn)) void rr_sched_start(uint32_t tick_hz)
 }
 
 /* Zero-overhead contract symbol bindings (type-checked via __typeof__). */
-MOD_FUNC_IMPL(hal_on_reschedule, rr_on_reschedule);
-#if !defined(MOD_HAS_HAL_CPU) || !MOD_HAS_HAL_CPU
-/*
- * When hal/cpu is omitted (partial HAL / MOD_HAL=none), hal_cpu.c is not
- * compiled; bind Layer 0's weak __arch_on_reschedule directly to
- * rr_on_reschedule so PendSV_Handler still invokes the scheduler.
- */
-extern void __arch_on_reschedule(void);
-MOD_FUNC_IMPL(__arch_on_reschedule, rr_on_reschedule);
-#endif
 MOD_FUNC_IMPL(sched_init, rr_sched_init);
 MOD_FUNC_IMPL(sched_create_task, rr_sched_create_task);
 MOD_FUNC_IMPL(os_task_create, rr_sched_create_task);
@@ -241,4 +319,5 @@ MOD_FUNC_IMPL(sched_sleep_until, rr_sched_sleep_until);
 MOD_FUNC_IMPL(sched_yield, rr_sched_yield);
 MOD_FUNC_IMPL(os_task_yield, rr_sched_yield);
 MOD_FUNC_IMPL(sched_pick_next, rr_sched_pick_next);
+MOD_FUNC_IMPL(sched_next_wake_tick, rr_sched_next_wake_tick);
 MOD_FUNC_IMPL(sched_start, rr_sched_start);

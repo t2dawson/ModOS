@@ -3,38 +3,63 @@
  *
  * Layer 1 Core CPU HAL Implementation.
  *
- * Layer boundary: Depends ONLY on Layer 0 (arch/irq.h, arch_cpu.h) and Layer 1
- * contracts (include/hal/hal_cpu.h). ZERO includes from kernel/, drivers/, or
- * examples/.
+ * Layer boundary: Depends ONLY on Layer 0 (arch/context.h, arch/irq.h,
+ * arch_cpu.h) and Layer 1 contracts (include/hal/hal_cpu.h). ZERO includes
+ * from kernel/, drivers/, or examples/.
  *
- * Bridges Layer 0 weak traps (__arch_on_tick, __arch_on_reschedule) upward to
- * Layer 1 callbacks (hal_on_tick, hal_on_reschedule) so Layer 2 modules never
- * include arch/irq.h directly. Timer configuration lives in include/hal/hal_timer.h.
+ * Bridges Layer 0 weak tick trap (__arch_on_tick) upward to Layer 1
+ * callback (hal_on_tick), and forwards execution context handles and
+ * reschedule callback registration downward into Layer 0 arch/context.h.
+ * Timer configuration lives in include/hal/hal_timer.h.
  */
+#include <stddef.h>
 #include <stdint.h>
 
+#include "arch/context.h"
 #include "arch/irq.h"
 #include "arch_cpu.h"
 #include "hal/hal_cpu.h"
 
-/* Weak defaults overridden strongly by kernel/time and kernel/sched_*. */
+/* Enforce ABI parity between Layer 1 hal_context_t and Layer 0 arch_context_t. */
+_Static_assert(sizeof(hal_context_t) == sizeof(arch_context_t),
+               "hal_context_t and arch_context_t size mismatch");
+_Static_assert(_Alignof(hal_context_t) == _Alignof(arch_context_t),
+               "hal_context_t and arch_context_t alignment mismatch");
+_Static_assert(offsetof(hal_context_t, sp) == 0U,
+               "hal_context_t.sp must be at offset 0");
+_Static_assert(offsetof(arch_context_t, sp) == 0U,
+               "arch_context_t.sp must be at offset 0");
+#if defined(CONFIG_USERSPACE) && CONFIG_USERSPACE
+_Static_assert(offsetof(hal_context_t, ksp) == offsetof(arch_context_t, ksp),
+               "hal_context_t.ksp offset mismatch");
+_Static_assert(offsetof(hal_context_t, priv_mode) == offsetof(arch_context_t, priv_mode),
+               "hal_context_t.priv_mode offset mismatch");
+#endif
+
+/* Weak default overridden strongly by kernel/time. */
 __attribute__((weak)) void hal_on_tick(void)
 {
 }
 
-__attribute__((weak)) void hal_on_reschedule(void)
-{
-}
-
-/* Bridge Layer 0 exception hooks cleanly into Layer 1 HAL callbacks. */
+/* Bridge Layer 0 SysTick hook cleanly into Layer 1 HAL callback. */
 void __arch_on_tick(void)
 {
 	hal_on_tick();
 }
 
-void __arch_on_reschedule(void)
+void hal_context_set_cur(hal_context_t *ctx)
 {
-	hal_on_reschedule();
+	__arch_context_set_cur((arch_context_t *)(void *)ctx);
+}
+
+void hal_context_set_next(hal_context_t *ctx)
+{
+	__arch_context_set_next((arch_context_t *)(void *)ctx);
+}
+
+void hal_set_reschedule_cb(hal_reschedule_cb_t cb)
+{
+	__arch_set_reschedule_cb((arch_reschedule_cb_t)cb);
 }
 
 void hal_cpu_init(void)

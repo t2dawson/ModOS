@@ -46,6 +46,7 @@ modos_include(configs/profiles/rtos_rr.conf)
 
 modos_add_hal(hal/cpu)
 modos_add_hal(hal/mem)
+modos_add_hal(hal/timer)
 modos_add_hal(hal/uart)
 
 modos_add_static_driver(drivers/console)
@@ -82,6 +83,11 @@ modos_add_module(<path> [LAYER <0..4>] [STATIC|DYNAMIC] [PROVIDES <caps...>] [PR
   - `modos_add_dynamic_driver(<path>)` -> `modos_add_module(<path> LAYER 3 DYNAMIC)`
   - `modos_add_static_app(<path>)` -> `modos_add_module(<path> LAYER 4 STATIC)`
   - `modos_add_dynamic_app(<path>)` -> `modos_add_module(<path> LAYER 4 DYNAMIC)`
+- **Declarative board device topology (`modos_bind_device`):**
+  ```cmake
+  modos_bind_device(NAME <dev_name> COMPATIBLE <compat_str> [BUS <bus_name>] [ADDR <addr>] [IRQ <irq>])
+  ```
+  Generates `${CMAKE_BINARY_DIR}/modos_gen/board_devices.c` (as a `LAYER 3 STATIC` module during `modos_finalize_config()`) registering `os_dev_bind_t` entries via `k_dev_bind_register()` in `MOD_INIT_EARLY` so Layer 0 `boards/` stays free of `kernel/` includes and Layer 3 drivers never hardcode bus names. (No-op when empty, such as `lm3s6965_raw.conf`.)
 
 ### Why Deployment Mode Lives in `.conf` (Not Module `CMakeLists.txt`)
 
@@ -112,6 +118,7 @@ Whether a module links **`STATIC`** directly into `kernel.elf` (via `.mod_init.*
 5. **Application entry guard:** `NOT MOD_APP_DIR` (and zero registered `modos_add_*_app` modules) without `CONFIG_ENABLE_LOADER=ON` fails at configure time.
 6. **Hardware mutual exclusion & capability checks:** `CONFIG_ENABLE_MPU && CONFIG_ENABLE_MMU` fails in both CMake and `config_check.h`; enabling `mpu`/`mmu` without matching `ARCH_HAS_MPU`/`ARCH_HAS_MMU` fails at configure time.
 7. **TCB & stack invariants (`include/common/config_check.h`):** `CONFIG_MAX_TASKS < 2` and non-power-of-2 `CONFIG_TASK_STACK_SIZE` fail at configure time (`FATAL_ERROR`) and compile time (`#error`).
+8. **Tickless idle dependency:** Setting `CONFIG_TICKLESS_IDLE=ON` without an active `PROVIDES_EXCLUSIVE TIME` module (`MOD_HAS_TIME == 0`, e.g., `MOD_KERNEL=none`) fails immediately at configure time with `FATAL_ERROR`.
 
 ---
 
@@ -125,4 +132,4 @@ Whether a module links **`STATIC`** directly into `kernel.elf` (via `.mod_init.*
 | `ARCH_HAS_MPU`, `ARCH_HAS_MMU`, `ARCH_HAS_FPU`, `ARCH_HAS_HYP`, `SOC_HAS_UART` | Set by board `.conf` | Hardware capability flags validated at configure/compile time and emitted into `modos_autoconf.h`. |
 | `MOD_HAS_<CAP>`, `MOD_COUNT_<CAP>` (`ARCH`, `SOC`, `BOARD`, `RUNTIME`, `HAL_CPU`, `HAL_TIMER`, `HAL_MEM`, `HAL_BUS`, `HAL_UART`, `BOOT`, `BUS`, `HW`, `TIME`, `SCHED`, `DEVICE`, `IO`, `ALLOC`, `MM`) | Auto-generated (`1`/`0` and `<N>`) in `modos_autoconf.h` | Capability flags and provider counts driven by `PROVIDES` (multi-instance, e.g., `HAL_UART`, `HAL_BUS`) and `PROVIDES_EXCLUSIVE` (singleton, e.g., `BOOT`, `BUS`, `TIME`, `SCHED`, `DEVICE`, `IO`). |
 | `CONFIG_SYSCLK_HZ`, `CONFIG_SYS_TICK_HZ`, `CONFIG_MAX_TASKS`, `CONFIG_MAX_BUS_HANDLES`, `CONFIG_TASK_STACK_SIZE`, `CONFIG_IDLE_STACK_SIZE` | `12000000ULL`, `100`, `8`, `16`, `1024`, `256` | Board clock (`ULL` exported from board `.conf` / `board.cmake`), system tick rate, max tasks, initial bus handle slots (auto-expanded via `alloc.h` when `MOD_HAS_ALLOC=1`), and stack sizes. |
-| `CONFIG_UART_IRQ_SAFE`, `CONFIG_USERSPACE`, `CONFIG_ENABLE_MPU`, `CONFIG_ENABLE_MMU`, `CONFIG_ENABLE_LOADER`, `CONFIG_TICKLESS_IDLE`, `CONFIG_64BIT_TICKS` | `ON`, `OFF`, `OFF`, `OFF`, `OFF`, `OFF`, `OFF` | Feature, privilege isolation, dynamic ELF loader, and tick-width toggles. |
+| `CONFIG_UART_IRQ_SAFE`, `CONFIG_USERSPACE`, `CONFIG_ENABLE_MPU`, `CONFIG_ENABLE_MMU`, `CONFIG_ENABLE_LOADER`, `CONFIG_TICKLESS_IDLE`, `CONFIG_64BIT_TICKS` | `ON`, `OFF`, `OFF`, `OFF`, `OFF`, `OFF`, `OFF` | UART IRQ lock, userspace isolation, MPU/MMU, dynamic ELF loader, Stage 3 tickless idle (`hal/timer` + `k_time_tickless_sleep()`), and 64-bit ticks. |

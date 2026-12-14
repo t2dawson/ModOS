@@ -75,7 +75,7 @@ If `cm3_wfi_idle` does not match `hal_cpu_idle`'s exact signature, compilation f
 
 ### B. Optional Hooks (`__attribute__((weak))`) & Capability Pass-Throughs
 
-- **Weak arch-to-kernel hooks & Layer 1 bridge:** Layer 0 defines `__attribute__((weak))` hooks (`__arch_on_tick`, `__arch_on_reschedule`, `__arch_on_syscall`) bridged through Layer 1 (`hal_on_tick`, `hal_on_reschedule`) into Layer 2 `.c` files via `MOD_FUNC_IMPL(...)` (and when `MOD_HAS_HAL_CPU == 0`, the Layer 2 `.c` file aliases `__arch_on_*` directly—never inside a multi-included header and never including `arch/irq.h`).
+- **Downward reschedule callbacks & weak hooks:** Reschedule selection flows strictly downward (`Layer 2 -> Layer 1 -> Layer 0`): Layer 2 schedulers register their selection callback via `hal_set_reschedule_cb()` -> `__arch_set_reschedule_cb()` and bind `hal_context_set_cur()` / `hal_context_set_next()` (`hal_context_t` / `arch_context_t`) without Layer 0/1 ever knowing `tcb_t`. For tick and syscall entry, Layer 0 defines `__attribute__((weak))` hooks (`__arch_on_tick`, `__arch_on_syscall`) bridged through Layer 1 (`hal_on_tick`) into Layer 2 `.c` files via `MOD_FUNC_IMPL(...)` (and when `MOD_HAS_HAL_CPU == 0`, `hal_cpu.h` passes `hal_set_reschedule_cb()` / `hal_context_set_*()` inline while `kernel/time/time.c` aliases `__arch_on_tick` directly—never inside a multi-included header and never including `arch/irq.h`).
 - **Capability pass-throughs & annotations (`ARCH_HAS_*`, `MOD_HAS_*`):** Every `include/` contract header documents its governing capability token at the top of the file (`/* Capability: PROVIDES_EXCLUSIVE HAL_CPU */` or `/* Capability: PROVIDES HAL_UART (multi-instance) */`). When a capability (`HAL_CPU`, `HAL_TIMER`, `HAL_MEM`, `HAL_UART`, `TIME`, `IO`, `DEVICE`, `SCHED`, `ALLOC`) is not provided by any active module (`MOD_HAS_<CAP> == 0`), headers expose `static inline` pass-throughs or stubs.
 
 ### C. Opt-In `ops` Adapters: Generic HAL Buses (`hal_bus_ops_t`) & Composite Schedulers (`sched_composite`)
@@ -151,7 +151,7 @@ static k_driver_t my_console_driver = {
     .probe      = my_console_probe,
 };
 
-/* Matched order-independently against board/DTB os_dev_bind_t entries. */
+/* Matched order-independently against board `.conf` (`modos_bind_device`) or DTB `os_dev_bind_t` entries. */
 static void register_my_console_driver(void)
 {
     (void)k_driver_register(&my_console_driver);
@@ -159,6 +159,12 @@ static void register_my_console_driver(void)
 
 /* Emits .mod_init.2 in STATIC builds or .mod_meta in DYNAMIC builds. */
 MOD_INIT_DRIVER(register_my_console_driver);
+```
+
+Bind that driver to any stream bus in a `.conf` without editing driver code:
+
+```cmake
+modos_bind_device(NAME "console" COMPATIBLE "modos,console" BUS "uart0")
 ```
 
 ### C++20 Application Module (`-fno-exceptions -fno-rtti` + `concept`)
