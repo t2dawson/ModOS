@@ -13,7 +13,7 @@ Layer 4: Application (apps/*, examples/*, user services)        [modos_app]
    |  #include "kernel/public/*.h" ONLY (+ standalone build/sdk/ export)
    v
 Layer 3: Device Drivers (drivers/console, ...)                  [modos_drivers]
-   |  #include "kernel/public/{device,bus,hw,io,time}.h" ONLY (NO hal/ or soc/)
+   |  #include "kernel/public/{device,bus,hw,io,ipc,status,sync,task,time}.h" ONLY (NO hal/ or soc/)
    v
 Layer 2: Kernel Core (kernel/: boot_*, bus, time, sched_*, ...) [modos_kernel]
    |  #include "hal/*.h", "kernel/internal/*.h", "kernel/public/*.h"
@@ -29,7 +29,7 @@ Each layer supports multiple independent modules rather than monolithic per-laye
 - **Layer 1 (HAL):**
   - *Exclusive core system HALs:* `hal/cpu` (`PROVIDES_EXCLUSIVE HAL_CPU`), `hal/mem` (`PROVIDES_EXCLUSIVE HAL_MEM`), and portable `hal/timer` (`PROVIDES_EXCLUSIVE HAL_TIMER` via `include/hal/hal_timer.h` — written once across architectures using `__arch_timer_freq_hz()` and `ARCH_TIMER_MAX_CYCLES`, owning tick↔cycle scaling, 24-bit clamping, and sub-tick residual drift carry-over).
   - *Multi-instance peripheral bus HALs:* `hal/uart` (`PROVIDES HAL_UART HAL_BUS`), plus future `hal/i2c`, `hal/spi`, `hal/can`, `hal/usb_cdc` (`PROVIDES HAL_I2C/HAL_SPI/... HAL_BUS`), all exposing one uniform `hal_bus_ops_t` interface (`include/hal/hal_bus.h`, registered during `MOD_INIT_EARLY` via `hal_bus_register()` and queried via `hal_bus_find()`) so Layer 2's generic bus router and Layer 3 drivers bind to `"uart0"`, `"i2c1"`, `"spi0"`, etc. without per-peripheral kernel wrappers.
-- **Layer 2 (Kernel):** `kernel/boot_rtos` / `kernel/boot_baremetal` (`PROVIDES_EXCLUSIVE BOOT`), `kernel/bus` (`PROVIDES_EXCLUSIVE BUS`, routing `os_bus_*` handles to Layer 1 `hal_bus_dev_t`), `kernel/time` (`PROVIDES_EXCLUSIVE TIME`, notifying decoupled `k_time_register_listener()` callbacks and orchestrating `k_time_tickless_sleep()` / `k_time_advance()`), `kernel/sched_rr` (`PROVIDES_EXCLUSIVE SCHED`, exposing 3-state `sched_next_wake_tick()` for tickless idle), `kernel/device` (`PROVIDES_EXCLUSIVE DEVICE`), `kernel/io` (`PROVIDES_EXCLUSIVE IO`, with early `hal_uart` fallback), plus future `kernel/hw` (`os_mmio_t`), `kernel/mm_sv39`, `kernel/vfs`, `kernel/hv`, `kernel/alloc`
+- **Layer 2 (Kernel):** `kernel/boot_rtos` / `kernel/boot_baremetal` (`PROVIDES_EXCLUSIVE BOOT`), `kernel/bus` (`PROVIDES_EXCLUSIVE BUS`, routing `os_bus_*` handles to Layer 1 `hal_bus_dev_t`), `kernel/time` (`PROVIDES_EXCLUSIVE TIME`, notifying decoupled `k_time_register_listener()` callbacks and orchestrating `k_time_tickless_sleep()` / `k_time_advance()`), `kernel/sched_rr` / `kernel/sched_prio` (`PROVIDES_EXCLUSIVE SCHED`, exposing 3-state `sched_next_wake_tick()` for tickless idle and wait-queue block/unblock primitives), `kernel/sync` (`PROVIDES_EXCLUSIVE SYNC`: `k_spinlock_t`, `k_sem_t`, `k_mutex_t` with priority inheritance), `kernel/ipc` (`PROVIDES_EXCLUSIVE IPC`: fixed-size `k_msgq_t`), `kernel/device` (`PROVIDES_EXCLUSIVE DEVICE`), `kernel/io` (`PROVIDES_EXCLUSIVE IO`, with early `hal_uart` fallback), plus future `kernel/hw` (`os_mmio_t`), `kernel/mm_sv39`, `kernel/vfs`, `kernel/hv`, `kernel/alloc`
 - **Layer 3 (Drivers):** Bus- and topology-agnostic drivers (`drivers/console` [`PROVIDES CONSOLE`], future `drivers/i2c_sensor`, `drivers/virtio_blk`) registering `k_driver_t` (`compatible` + `probe`) via `k_driver_register()` (`include/kernel/public/device.h`). Declarative `.conf` board bindings (`modos_bind_device()`, generating `board_devices.c`) and future runtime DTB bus enumerators feed the exact same `os_dev_bind_t` contract so drivers never hardcode bus names like `"uart0"` (`os_dev_bind_t` `"modos,console"` -> `drivers/console` `probe()` -> `os_bus_open(bind->bus_name)` -> `kernel/bus` -> `hal/uart` `"uart0"`).
 - **Layer 4 (Apps & Public SDK):** `apps/*` / `examples/*`, plus the standalone out-of-tree SDK exported to `${CMAKE_BINARY_DIR}/sdk/` (`modos_sdk` target: `sdk/include/kernel/public/*.h`, `sdk/include/common/*.h`, `sdk/include/modos_autoconf.h`, and `sdk/lib/libmodos_public_api.a`).
 
@@ -73,10 +73,12 @@ Every implementation module above the irreducible boot chain is independently sw
 | **Application** | `MOD_APP_DIR` | Builds `libmodos_app.a` against `modos_public_api` | `MOD_APP_DIR=""`: valid when `CONFIG_ENABLE_LOADER=ON` |
 | **Loader** | `CONFIG_ENABLE_LOADER` | Dynamic ELF/app loader in Layer 2 | `OFF`: static firmware image with linked `modos_app` |
 
-### Zero-Overhead Header Contract Pass-Throughs
+### Zero-Overhead Header Contract Pass-Throughs & Removability Semantics
 
-When a module or sub-module is disabled (`MOD_HAL=none`, `hal/uart` omitted, `MOD_KERNEL=none`, `MOD_MM=none`, or `MOD_ALLOC=none`), the canonical `include/` header switches to `static inline` pass-throughs:
-- **1-to-1 and multi-call HAL forwarding:** With `hal/uart` omitted or `MOD_HAL=none`, `include/hal/hal_uart.h` forwards `hal_uart_putc(c)` directly to `__soc_uart_putc(c)` and implements `hal_uart_puts(s)` inline (including `\n` -> `\r\n` normalization) without building `libmodos_hal.a`.
+**What "removable" means in `modOS`:** Removable does **not** mean "everything still behaves identically when the module is removed"—if it did, the module would serve no purpose. Rather, removing a module guarantees that calls against its permanent `include/` contract compile cleanly against a minimal baseline fallback (or no-op stub), while any extra policy or state that module provided (for instance, `hal/timer`'s sub-tick residual drift accumulator) can be omitted altogether if unused or handled cleanly by the layer above or below. Going forward (Stage 4+ and new modules), omitted-module header fallbacks follow one strict rule: either a pure 1-to-1 pass-through (`Layer N -> Layer N-1`) or a minimal no-op/error stub—never subsystem policy or math inside headers.
+
+When a module or sub-module is disabled (`MOD_HAL=none`, `hal/uart` or `hal/timer` omitted, `MOD_KERNEL=none`, `MOD_MM=none`, or `MOD_ALLOC=none`), the canonical `include/` header switches to `static inline` pass-throughs:
+- **Stateless HAL forwarding:** With `hal/timer` omitted (`MOD_HAS_HAL_TIMER == 0`), `include/hal/hal_timer.h` maps calls directly to Layer 0's stateless cycle primitives (`__arch_timer_*`) without residual-cycle tracking; with `hal/uart` omitted (`MOD_HAS_HAL_UART == 0`), `include/hal/hal_uart.h` forwards `hal_uart_putc(c)` to `__soc_uart_putc(c)` and implements `hal_uart_puts(s)` inline without building an archive.
 - **Kernel-less direct bindings (`MOD_KERNEL=none`):** `include/kernel/public/device.h` uses an intrusive singly linked list (`struct k_device *next` + weak `__modos_inline_dev_head`) and `include/kernel/public/io.h` dispatches inline via `k_dev_find("console")` -> `dev->ops->write(...)` so `Layer 0 + drivers + app` compiles with zero kernel or HAL libraries and zero device symbols in `runtime.c`.
 - **Generic Bus Routing & Capability-Checked MMIO (`bus.h` & `hw.h`):** `include/kernel/public/bus.h` (`kernel/bus/`) caches `hal_bus_dev_t *` pointers behind `os_bus_t` handles for O(1) runtime I/O, while `include/kernel/public/hw.h` (`os_mmio_t`) strictly separates `os_hw_open_mmio()` + bounds-checked `os_mmio_read32()`/`os_mmio_write32()` from explicit opt-in `os_hw_mmap_mmio()`.
 
@@ -136,9 +138,11 @@ The permanent contracts in `include/` lock in key ABI invariants before Stage 2+
   - `hal_context_t ctx;` is pinned at **offset 0** of `tcb_t` (`_Static_assert(offsetof(tcb_t, ctx) == 0)`), allowing `&task->ctx` to double cleanly as the `hal_context_t *` / `arch_context_t *` passed down via `hal_context_set_cur()` / `hal_context_set_next()`.
   - `mem_domain_t mem;` carries stack bounds (`stack_base`, `stack_size`) or MMU roots (`page_table_root`).
   - Opaque `uintptr_t sched_priv;` lets pluggable schedulers attach per-task policy state without altering `tcb_t`.
-- **Architecture-Width Types & Stage 2–3 Time/Task Contracts:**
+- **Architecture-Width Types & Stage 2–4 Time, Task, Sync & IPC Contracts:**
   - Uses `uintptr_t`, `size_t`, configurable `mod_tick_t` / signed `mod_s_tick_t` (`uint32_t`/`int32_t` by default, or `uint64_t`/`int64_t` via `CONFIG_64BIT_TICKS`), and `MOD_MAX_SLEEP_TICKS` for rollover-safe two's-complement tick deltas `(mod_s_tick_t)(now - target) >= 0`.
-  - `kernel/time` implements `__arch_on_tick()`, `os_get_ticks()`, `k_time_advance()`, `k_time_tickless_sleep()`, and chunked `os_sleep_ms()` (calling `sched_sleep_until()` in `rtos` mode or `k_time_tickless_sleep()` / `hal_cpu_idle()` WFI loops in `baremetal` mode), while `kernel/sched_rr` registers its selection callback downward via `hal_set_reschedule_cb()` -> `__arch_set_reschedule_cb()` and implements `sched_tick(now)`, `sched_sleep_until()`, `sched_next_wake_tick()` (`SCHED_WAIT_IMMEDIATE` / `SCHED_WAIT_DEADLINE` / `SCHED_WAIT_INDEFINITE`), `sched_yield()` / `os_task_yield()`, and `sched_pick_next()` via `hal_trigger_reschedule()` + `PendSV_Handler` -> `__arch_reschedule_cb()`.
+  - `kernel/time` implements `__arch_on_tick()`, `os_get_ticks()`, `k_time_advance()`, `k_time_tickless_sleep()`, and chunked `os_sleep_ms()` (calling `sched_sleep_until()` in `rtos` mode or `k_time_tickless_sleep()` / `hal_cpu_idle()` WFI loops in `baremetal` mode), while `kernel/sched_rr` and `kernel/sched_prio` register their selection callback downward via `hal_set_reschedule_cb()` -> `__arch_set_reschedule_cb()` and implement `sched_tick(now)`, `sched_sleep_until()`, `sched_next_wake_tick()` (`SCHED_WAIT_IMMEDIATE` / `SCHED_WAIT_DEADLINE` / `SCHED_WAIT_INDEFINITE`), `sched_yield()` / `os_task_yield()`, `sched_pick_next()`, and wait-queue blocking (`sched_block_current()`, `sched_unblock_one()`, `sched_unblock_all()`) via `hal_trigger_reschedule()` + `PendSV_Handler` -> `__arch_reschedule_cb()`.
+  - **Wait-queue & priority contracts:** Public Layer 3/4 structs (`k_sem_t`, `k_mutex_t`, `k_msgq_t`) embed opaque `os_waitq_storage_t` (`include/kernel/public/status.h`), overlaid inside Layer 2 by `k_wait_queue_t` in `include/kernel/internal/sched.h` (`_Static_assert` verified for matching size and alignment, keeping `head`/`tail` pointers and `tcb_t` private to Layer 2). `kernel/sched_prio` schedules `CONFIG_MAX_PRIORITIES` (`1..32`, default `32`) in O(1) via a 32-bit `ready_bitmap` and supports dynamic priority inheritance boosts via `sched_set_prio_boost()` (with `CONFIG_IDLE_STACK_SIZE=512` accommodating `-O0` tickless idle and priority timeout PI de-boost callbacks).
+  - **Sync, IPC & ISR context detection:** `include/hal/hal_cpu.h` provides `hal_cpu_in_irq()` (inline pass-through to `__arch_in_isr()` when `MOD_HAS_HAL_CPU == 0`) so `kernel/sync` (`k_spinlock_t`, `k_sem_t`, `k_mutex_t` with transitive priority inheritance) and `kernel/ipc` (`k_msgq_t`) reject ISR callers with `OS_EPERM` on blocking task APIs while exposing dedicated `*_from_isr()` entry points.
   - When `CONFIG_TICKLESS_IDLE=ON`, `idle_task()` (RTOS) and `os_sleep_ms()` (baremetal) reprogram `hal/timer` into drift-free oneshot sleep (`hal_timer_enter_tickless()` -> `hal_cpu_idle()` -> `hal_timer_exit_tickless()`), skipping redundant periodic ticks while preserving `MOD_HAS_HAL_TIMER == 0` pass-through compatibility.
 - **Downward Context Callbacks, Weak Hooks, & Early Boot Forwarding:**
   - Context switching flows strictly downward (`Layer 2 -> Layer 1 -> Layer 0`): the scheduler calls `hal_set_reschedule_cb()`, `hal_context_set_cur()`, and `hal_context_set_next()`, keeping Layer 0/1 completely unaware of `tcb_t`.
@@ -153,3 +157,36 @@ Only the canonical `include/**/*.h` C interface headers and low-level CPU contex
 - **C:** Freestanding C (`-ffreestanding -nostdlib`) directly implementing `include/` contracts.
 - **C++20:** Compiled with `-fno-exceptions -fno-rtti`, using optional `include/cpp/*.hpp` `concept` adapters to verify contracts at compile time before exporting `extern "C"` symbols via `modos_add_module()`.
 - **`#![no_std]` Rust:** Compiled as a `staticlib` (`#[repr(C)]` structs, `#[export_name = "..."]`, `#[link_section = ".mod_init.*"]`), with optional `include/rust/` / `bindgen` trait adapters via `modos_add_module()`.
+
+---
+
+## 7. Overall Milestones & Incremental Implementation Stages
+
+`modOS` separates **Overall Milestones** (end-to-end system capabilities) from **Incremental Implementation Stages** (scoped module/contract deliverables). Every feature added across milestones remains independently **swappable and removable** under the same 5-layer DAG rules.
+
+### Overall Milestones
+
+| Milestone | Goal | Key Capabilities |
+| :--- | :--- | :--- |
+| **Milestone 1** | **Full FreeRTOS Parity (ARM Cortex-M3)** | Priority-preemptive & round-robin scheduling, dynamic/optional heap & page allocation (`kernel/alloc/`), synchronization (`k_sem_t`, `k_mutex_t` w/ priority inheritance), queues/IPC, software timers, IRQ-safe primitives, tickless idle, and hardware MPU + `SVC` privilege isolation (`CONFIG_USERSPACE=ON`)—all modular and removable. |
+| **Milestone 2** | **FreeRTOS Parity on RISC-V** | Port Layer 0 (`arch/riscv*`, `soc/riscv*`, PMP isolation) and run all Milestone 1 Layer 1–4 FreeRTOS-class capabilities across RISC-V without touching `kernel/` contracts. |
+| **Milestone 3** | **FreeRTOS Parity on ARM64 (`AArch64`)** | Port Layer 0 (`arch/aarch64`, GIC, ARM generic timer, EL0/EL1 boundary) and prove 64-bit portability across Layers 1–4. |
+| **Milestone 4** | **Kernel Booted to Terminal** | Interrupt/RX-driven serial TTY, interactive shell (`apps/shell/`), and basic terminal commands (`help`, `ps`, `uptime`, `free`, `cat`, `ls`, etc.). |
+| **Milestone 5** | **Complete Headless OS** | Virtual memory (`Sv39` / `AArch64` MMU), VFS + block/filesystem drivers (`kernel/vfs/`, `drivers/block/`, `drivers/fs/`), dynamic ELF loader (`kernel/loader/`, `rootfs/`), `libs/libc/`, and isolated user processes/services. |
+| **Milestone 6** | **Multi-Core / Multi-Hardware-Thread (SMP)** | Per-CPU contexts (`__arch_cur_ctx[cpu]`), `k_spinlock_t`, IPI reschedule triggers, secondary-core bring-up, and SMP-aware scheduling. |
+| **Milestone 7+** | **Accelerator Offloading, GUI, & Beyond** | Heterogeneous accelerator offloading (DSP, GPU, NPU via `hal_bus_ops_t` / DMA / `k_device_ops_t` + `mmap`), display compositor & GUI, and Type-1/2 host hypervisor (`kernel/hv/`). |
+
+### Incremental Stage-to-Milestone Mapping
+
+| Stage | Scope | Status / Target Milestone |
+| :--- | :--- | :--- |
+| **Stage 1–2** | 5-layer DAG, `boot_rtos`/`baremetal`/`none`, `.conf` + `PROVIDES_EXCLUSIVE`, timekeeping (`os_sleep_ms`), bus/device/driver matching, public SDK export | **Done** (foundation for Milestone 1) |
+| **Stage 3** | Stateless Layer 0 `timer.h`, `hal/timer`, `k_time_tickless_sleep()`, `sched_next_wake_tick()`, `CONFIG_TICKLESS_IDLE`, downward context callbacks | **Done** (Milestone 1) |
+| **Stage 4** | Sync (`k_sem_t`, `k_mutex_t` w/ PI, `k_spinlock_t`), fixed-size message queues/IPC (`k_msgq_t`), O(1) priority scheduler (`sched_prio`), `*_from_isr()` paths (`hal_cpu_in_irq()`) | **Done** (Milestone 1) |
+| **Stage 4.5** | Software timers, direct-to-task notifications, 1-slot queue overwrite/peek (`k_msgq_overwrite`/`peek`), & header pass-through/stub cleanup | **Next** (Milestone 1) |
+| **Stage 5** | MPU (`hal_mem_mpu.c`), `CONFIG_USERSPACE=ON`, `SVC`/`ecall` syscall trap (`libmodos_syscall.a`), MMIO capability policy (`kernel/hw`) | Milestone 1 |
+| **Stage 6** | Heap & page allocator (`kernel/alloc/`, completing Milestone 1 FreeRTOS parity) -> RISC-V & ARM64 BSP bring-up + MMU (`Sv39` / `AArch64`) | Milestone 1 (`alloc`), Milestones 2, 3 & 5 |
+| **Stage 7** | Virtual File System (`kernel/vfs/`), block drivers, and filesystems (`drivers/fs/`) | Milestones 4 & 5 |
+| **Stage 8** | Dynamic ELF loader (`kernel/loader/`, `rootfs/modules/`, `rootfs/bin/`) | Milestone 5 |
+| **Stage 9** | `libs/libc/` (`<stdio.h>`, `<unistd.h>`, `<stdlib.h>`) & interactive terminal shell (`apps/shell/`) | Milestones 4 & 5 |
+| **Stage 10+** | SMP multi-core bring-up, Type-1/2 hypervisor (`kernel/hv/`), DSP/GPU/NPU offloading, & GUI | Milestones 6 & 7+ |

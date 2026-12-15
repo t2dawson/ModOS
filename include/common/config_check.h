@@ -61,6 +61,16 @@
 #error "CONFIG_MAX_TASKS must be >= 2 (idle task plus at least one user task)"
 #endif
 
+#if defined(CONFIG_MAX_PRIORITIES) && ((CONFIG_MAX_PRIORITIES < 1) || (CONFIG_MAX_PRIORITIES > 32))
+#error "CONFIG_MAX_PRIORITIES must be between 1 and 32"
+#endif
+
+/* Synchronization and IPC wait queues depend on an active SCHED provider. */
+#if ((defined(MOD_HAS_SYNC) && MOD_HAS_SYNC) || (defined(MOD_HAS_IPC) && MOD_HAS_IPC)) && \
+    (!defined(MOD_HAS_SCHED) || !MOD_HAS_SCHED)
+#error "SYNC and IPC require an active SCHED module"
+#endif
+
 #if defined(CONFIG_MAX_BUS_HANDLES) && (CONFIG_MAX_BUS_HANDLES < 1)
 #error "CONFIG_MAX_BUS_HANDLES must be >= 1"
 #endif

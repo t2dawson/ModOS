@@ -36,9 +36,10 @@ modOS/
 ├── boards/     # Layer 0 BSP: board.cmake, board_config.h, linker.ld (lm3s6965evb/)
 ├── runtime/    # Layer 0 BSP: language-agnostic .data/.bss + .mod_init startup (runtime.c)
 ├── hal/        # Layer 1: exclusive system HALs (cpu/, mem/, timer/) & multi-instance bus HALs (uart/)
-├── kernel/     # Layer 2: boot_rtos/, boot_baremetal/, bus/, time/, sched_rr/, device/, io/
+├── kernel/     # Layer 2: boot_rtos/, boot_baremetal/, bus/, time/, sched_rr/, sched_prio/, sync/, ipc/, device/, io/
 ├── drivers/    # Layer 3: bus-agnostic device drivers (console/ — zero silicon/HAL includes)
 ├── examples/   # Layer 4: isolated user applications (+ standalone build/sdk/ export)
+├── tests/      # Layer 2/4 verification probes (e.g., stage4_irq_probe)
 └── docs/       # Architecture, configuration, module authoring, and rubric docs
 ```
 
@@ -73,6 +74,16 @@ cmake --build build
 qemu-system-arm -M lm3s6965evb -nographic -icount shift=3 -kernel build/kernel.elf
 ```
 
+### 1b. O(1) Priority RTOS, Sync & IPC Suite (`configs/lm3s6965_rtos_prio.conf`)
+
+Runs `kernel/sched_prio` (`CONFIG_MAX_PRIORITIES=32`, `CONFIG_IDLE_STACK_SIZE=512`), `kernel/sync` (`k_spinlock_t`, `k_sem_t`, `k_mutex_t` with priority inheritance), `kernel/ipc` (`k_msgq_t`), `tests/stage4_irq_probe`, and `examples/03_rtos_sync_ipc` (compatible with `-DCONFIG_TICKLESS_IDLE=ON`):
+
+```bash
+cmake -B build_prio -DMOD_CONFIG=configs/lm3s6965_rtos_prio.conf
+cmake --build build_prio
+qemu-system-arm -M lm3s6965evb -nographic -icount shift=3 -kernel build_prio/kernel.elf
+```
+
 ### 2. Bare-Metal Kernel Services (`configs/lm3s6965_baremetal.conf`)
 
 Runs `MOD_KERNEL=baremetal` (HAL + `.mod_init` drivers + `main()` -> `hal_cpu_idle()`, no scheduler):
@@ -92,6 +103,22 @@ cmake -B build_raw -DMOD_CONFIG=configs/lm3s6965_raw.conf
 cmake --build build_raw
 qemu-system-arm -M lm3s6965evb -nographic -icount shift=3 -kernel build_raw/kernel.elf
 ```
+
+---
+
+## Milestones & Roadmap
+
+`modOS` grows incrementally across architectural stages while tracking seven system-level milestones (with every new capability kept modular, swappable, and removable):
+
+- **Milestone 1:** Full FreeRTOS feature parity on ARM Cortex-M3 (tickless idle [done], O(1) priority scheduling, sync & fixed-size IPC [done], software timers, MPU & syscalls, modular allocation)
+- **Milestone 2:** FreeRTOS parity on RISC-V
+- **Milestone 3:** FreeRTOS parity on ARM64 (`AArch64`)
+- **Milestone 4:** Kernel booted to interactive terminal with basic commands
+- **Milestone 5:** Complete headless OS (`Sv39`/ARM64 MMU, VFS, filesystems, dynamic ELF loader, user `libc`)
+- **Milestone 6:** Multi-core / multi-hardware-thread (SMP) support
+- **Milestone 7+:** Accelerator offloading (DSP, GPU, NPU), GUI, and beyond
+
+See [docs/architecture.md](docs/architecture.md) for the stage-by-stage breakdown and removability contract.
 
 ---
 

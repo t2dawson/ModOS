@@ -23,7 +23,7 @@ include("${CMAKE_SOURCE_DIR}/cmake/modos_module.cmake")
 set(_MODOS_CORE_CAPS
     ARCH SOC BOARD RUNTIME
     HAL_CPU HAL_TIMER HAL_MEM HAL_BUS HAL_UART
-    BOOT BUS HW TIME SCHED DEVICE IO ALLOC MM
+    BOOT BUS HW TIME SCHED SYNC IPC DEVICE IO ALLOC MM
     CONSOLE
 )
 
@@ -323,9 +323,11 @@ macro(modos_load_config)
     modos_set_default(CONFIG_ENABLE_MMU OFF)
     modos_set_default(CONFIG_SYS_TICK_HZ 100)
     modos_set_default(CONFIG_MAX_TASKS 8)
+    modos_set_default(CONFIG_MAX_PRIORITIES 32)
     modos_set_default(CONFIG_MAX_BUS_HANDLES 16)
     modos_set_default(CONFIG_TASK_STACK_SIZE 1024)
-    modos_set_default(CONFIG_IDLE_STACK_SIZE 256)
+    # 512B accommodates -O0 tickless idle + priority timeout PI de-boost callbacks.
+    modos_set_default(CONFIG_IDLE_STACK_SIZE 512)
     modos_set_default(CONFIG_UART_IRQ_SAFE ON)
 
     # 3. Resolve MOD_CONFIG (defaulting to configs/lm3s6965_rtos.conf if unset).
@@ -600,6 +602,13 @@ function(modos_validate_config)
         message(FATAL_ERROR
             "Invalid configuration: CONFIG_MAX_TASKS must be >= 2 (got ${CONFIG_MAX_TASKS}).")
     endif()
+    # Priority bitmaps use a single 32-bit word (1..32 priority levels).
+    if(NOT "${CONFIG_MAX_PRIORITIES}" MATCHES "^[0-9]+$"
+       OR CONFIG_MAX_PRIORITIES LESS 1
+       OR CONFIG_MAX_PRIORITIES GREATER 32)
+        message(FATAL_ERROR
+            "Invalid configuration: CONFIG_MAX_PRIORITIES must be between 1 and 32 (got '${CONFIG_MAX_PRIORITIES}').")
+    endif()
     if(CONFIG_MAX_BUS_HANDLES LESS 1)
         message(FATAL_ERROR
             "Invalid configuration: CONFIG_MAX_BUS_HANDLES must be >= 1 (got ${CONFIG_MAX_BUS_HANDLES}).")
@@ -639,6 +648,15 @@ function(modos_validate_config)
     if(CONFIG_TICKLESS_IDLE AND NOT _has_time)
         message(FATAL_ERROR
             "Invalid configuration: CONFIG_TICKLESS_IDLE=ON requires a module declaring PROVIDES TIME.")
+    endif()
+
+    # 6c. Synchronization & IPC capability guards (PROVIDES SYNC / IPC -> PROVIDES SCHED)
+    # Wait-queue blocking synchronization and IPC require an active scheduler capability.
+    _modos_has_cap(SYNC _has_sync)
+    _modos_has_cap(IPC  _has_ipc)
+    if((_has_sync OR _has_ipc) AND NOT _has_sched)
+        message(FATAL_ERROR
+            "Invalid configuration: SYNC and IPC modules require an active scheduler module (PROVIDES SCHED).")
     endif()
 
     # 7. Application or Loader requirement

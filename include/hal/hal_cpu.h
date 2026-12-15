@@ -24,6 +24,7 @@
  *     multi-included header).
  */
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -78,9 +79,10 @@ void hal_cpu_idle(void);
 void hal_trigger_reschedule(void);
 void hal_trigger_context_switch(void);
 
-/* Critical section interrupt masking. */
+/* Critical section interrupt masking & ISR context detection. */
 hal_irq_state_t hal_irq_save(void);
 void hal_irq_restore(hal_irq_state_t state);
+bool hal_cpu_in_irq(void);
 
 /* Task stack frame initialization and scheduler launch. */
 uintptr_t *hal_stack_init(uintptr_t *stack_top, hal_task_entry_t entry,
@@ -171,6 +173,12 @@ static inline hal_irq_state_t hal_irq_save(void)
 static inline void hal_irq_restore(hal_irq_state_t state)
 {
 	__arch_irq_restore((uintptr_t)state);
+}
+
+/* 1-to-1 pass-through to Layer 0 exception/ISR state query. */
+static inline bool hal_cpu_in_irq(void)
+{
+	return __arch_in_isr();
 }
 
 static inline uintptr_t *hal_stack_init(uintptr_t *stack_top,

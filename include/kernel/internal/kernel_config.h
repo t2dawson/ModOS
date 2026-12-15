@@ -17,6 +17,10 @@
 #define CONFIG_MAX_TASKS 8
 #endif
 
+#ifndef CONFIG_MAX_PRIORITIES
+#define CONFIG_MAX_PRIORITIES 32U
+#endif
+
 #ifndef CONFIG_MAX_BUS_HANDLES
 #define CONFIG_MAX_BUS_HANDLES 16U
 #endif
@@ -26,7 +30,8 @@
 #endif
 
 #ifndef CONFIG_IDLE_STACK_SIZE
-#define CONFIG_IDLE_STACK_SIZE 256
+/* 512B accommodates -O0 tickless idle + priority timeout PI de-boost callbacks. */
+#define CONFIG_IDLE_STACK_SIZE 512
 #endif
 
 #ifndef CONFIG_UART_IRQ_SAFE

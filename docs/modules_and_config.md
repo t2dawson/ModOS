@@ -19,10 +19,12 @@ cmake --build build
 configs/
 ├── boards/                 # Hardware presets (CPU_FLAGS, ARCH_HAS_*, SOC_HAS_*, Layer 0)
 │   └── lm3s6965evb.conf
-├── profiles/               # OS personality presets (rtos_rr, baremetal)
+├── profiles/               # OS personality presets (rtos_rr, rtos_prio, baremetal)
 │   ├── rtos_rr.conf
+│   ├── rtos_prio.conf
 │   └── baremetal.conf
 ├── lm3s6965_rtos.conf      # Top-level master .conf composing board + profile + HAL + driver + app
+├── lm3s6965_rtos_prio.conf # O(1) priority RTOS + sync/IPC test suite & Stage 4 IRQ probe
 ├── lm3s6965_baremetal.conf
 └── lm3s6965_raw.conf
 ```
@@ -35,7 +37,7 @@ configs/
   1. CLI `-D` flags (`-DCONFIG_SYS_TICK_HZ=200`, `-DCONFIG_64BIT_TICKS=ON`)
   2. Top-level `.conf` (`-DMOD_CONFIG=...`) and included fragments
   3. Module `default.conf` (`modos_set_default(...)`) and opt-in `"none"` defaults (`MOD_MM=none`, `MOD_ALLOC=none`, `MOD_SCHEDULER=none`)
-- **Auto-generated `modos_autoconf.h`:** At configure time, CMake writes `${CMAKE_BINARY_DIR}/modos_inc/modos_autoconf.h` with every resolved `CONFIG_*` (including `#define CONFIG_SYSCLK_HZ <Hz>ULL`), `ARCH_HAS_*`, `SOC_HAS_*`, `MOD_HAS_<CAP>` (`1` or `0`), `MOD_COUNT_<CAP>` (`<N>`), and `MOD_MODULE_<UPPER_NAME>=1` flag for every active module.
+- **Auto-generated `modos_autoconf.h`:** At configure time, CMake writes `${CMAKE_BINARY_DIR}/modos_inc/modos_autoconf.h` with every resolved `CONFIG_*` (including `#define CONFIG_SYSCLK_HZ <Hz>ULL`), `ARCH_HAS_*`, `SOC_HAS_*`, `MOD_HAS_<CAP>` (`1` or `0`), `MOD_COUNT_<CAP>` (`<N>`), and `MOD_MODULE_<UPPER_NAME>=1` flag for every active module. `modos_define_module()` automatically injects `-include ${CMAKE_BINARY_DIR}/modos_inc/modos_autoconf.h` for all in-tree and out-of-tree CMake C/C++20 modules, and `modos_sdk` copies it to `build/sdk/include/modos_autoconf.h` for standalone `-Ibuild/sdk/include` builds.
 
 Example master `.conf`:
 
@@ -103,7 +105,7 @@ Whether a module links **`STATIC`** directly into `kernel.elf` (via `.mod_init.*
 | :--- | :--- | :--- | :--- |
 | **Layer 0** (`arch/`, `soc/`, `boards/`, `runtime/`) | Silicon, vectors, SoC/board contracts, runtime, `context.s` | **Strictly `STATIC`** | Required before any loader exists; each claims `PROVIDES_EXCLUSIVE` (`ARCH`, `SOC`, `BOARD`, `RUNTIME`). |
 | **Layer 1** (`hal/`) | Exclusive system HALs (`hal/cpu`, `hal/mem`, `hal/timer` via `PROVIDES_EXCLUSIVE`) & multi-instance bus HALs (`hal/uart`, `hal/i2c`, `hal/spi` via `PROVIDES` + `hal_bus_ops_t`) | **Strictly `STATIC`** | Bootstrap dependency for kernel/loader; omitted units compile as zero-overhead `static inline` pass-throughs (`MOD_HAS_HAL_* == 0`). |
-| **Layer 2** (`kernel/`) | `boot_*` (`BOOT`), `bus` (`BUS`), `time` (`TIME`), `sched_*` (`SCHED`), `device` (`DEVICE`), `io` (`IO`), `hw` (`HW`), `mm_*`, `alloc_*`, `vfs`, `hv` | **`STATIC` default** (opt-in `ALLOW_DYNAMIC TRUE`) | Core boot/bus/time/MM/scheduler are static; optional subsystems (e.g., `vfs`, filesystems) may opt into `ALLOW_DYNAMIC TRUE`. |
+| **Layer 2** (`kernel/`) | `boot_*` (`BOOT`), `bus` (`BUS`), `time` (`TIME`), `sched_rr` / `sched_prio` (`SCHED`), `sync` (`SYNC`), `ipc` (`IPC`), `device` (`DEVICE`), `io` (`IO`), `hw` (`HW`), `mm_*`, `alloc_*`, `vfs`, `hv` | **`STATIC` default** (opt-in `ALLOW_DYNAMIC TRUE`) | Core boot/bus/time/MM/scheduler/sync/IPC are static; optional subsystems (e.g., `vfs`, filesystems) may opt into `ALLOW_DYNAMIC TRUE`. |
 | **Layer 3** (`drivers/`) | Bus-agnostic device drivers (e.g., `drivers/console` over `os_bus_*`) | **`STATIC` or `DYNAMIC`** | Compiled strictly against `common/` + `kernel/public/`; linked via `.mod_init.2` or built into `build/rootfs/modules/` via `.mod_meta`. |
 | **Layer 4** (`examples/`, `apps/`) | User applications, services, & out-of-tree SDK (`build/sdk/`) | **`STATIC` or `DYNAMIC`** | Compiled strictly against `common/` + `kernel/public/` (`modos_sdk` exports `build/sdk/{include,lib}`). |
 
@@ -113,12 +115,13 @@ Whether a module links **`STATIC`** directly into `kernel.elf` (via `.mod_init.*
 
 1. **Mandatory Layer 0 boot artifacts:** Missing `soc/startup.c` reset vector, `board/linker.ld` + `board_config.h`, `runtime`, or `arch` ISA flags fails at configure time.
 2. **Kernel-mode & Layer 2 consistency:** Setting `MOD_KERNEL == "none"` while any Layer 2 kernel module is active fails with `FATAL_ERROR`. Any `DYNAMIC` module requires `CONFIG_ENABLE_LOADER=ON` and `MOD_KERNEL != "none"`.
-3. **Kernel & scheduler pairing:** `MOD_KERNEL == "rtos"` requires a valid scheduler (`MOD_SCHEDULER != "none"` and existing source); selecting a scheduler when `MOD_KERNEL != "rtos"` fails.
-4. **Privilege & memory isolation (`CONFIG_USERSPACE=ON`):** Requires an active `mm` module (`MOD_MM != "none"`) paired with hardware support (`ARCH_HAS_MPU` or `ARCH_HAS_MMU`), and physically blocks Layer 4 from including Layer 0/1 headers.
-5. **Application entry guard:** `NOT MOD_APP_DIR` (and zero registered `modos_add_*_app` modules) without `CONFIG_ENABLE_LOADER=ON` fails at configure time.
-6. **Hardware mutual exclusion & capability checks:** `CONFIG_ENABLE_MPU && CONFIG_ENABLE_MMU` fails in both CMake and `config_check.h`; enabling `mpu`/`mmu` without matching `ARCH_HAS_MPU`/`ARCH_HAS_MMU` fails at configure time.
-7. **TCB & stack invariants (`include/common/config_check.h`):** `CONFIG_MAX_TASKS < 2` and non-power-of-2 `CONFIG_TASK_STACK_SIZE` fail at configure time (`FATAL_ERROR`) and compile time (`#error`).
+3. **Kernel & scheduler pairing (`PROVIDES_EXCLUSIVE SCHED`):** `MOD_KERNEL == "rtos"` requires an active `SCHED` provider (`kernel/sched_rr` or `kernel/sched_prio`); activating a `SCHED` module when `MOD_KERNEL != "rtos"` fails at configure time.
+4. **Privilege & memory isolation (`CONFIG_USERSPACE=ON`):** Requires an active `MM` module (or `CONFIG_ENABLE_MPU`/`CONFIG_ENABLE_MMU`) paired with hardware support (`ARCH_HAS_MPU` or `ARCH_HAS_MMU`), and physically blocks Layer 4 from including Layer 0/1 headers.
+5. **Application entry guard:** Zero registered Layer 4 `modos_add_*_app` modules without `CONFIG_ENABLE_LOADER=ON` fails at configure time.
+6. **Hardware mutual exclusion & capability checks:** `CONFIG_ENABLE_MPU && CONFIG_ENABLE_MMU` fails in both CMake and `config_check.h`; enabling MPU/MMU without matching `ARCH_HAS_MPU`/`ARCH_HAS_MMU` fails at configure time.
+7. **TCB, priority & stack invariants (`include/common/config_check.h`):** `CONFIG_MAX_TASKS < 2`, `CONFIG_MAX_PRIORITIES` outside `[1..32]`, and non-power-of-2 `CONFIG_TASK_STACK_SIZE` fail at configure time (`FATAL_ERROR`) and compile time (`#error`).
 8. **Tickless idle dependency:** Setting `CONFIG_TICKLESS_IDLE=ON` without an active `PROVIDES_EXCLUSIVE TIME` module (`MOD_HAS_TIME == 0`, e.g., `MOD_KERNEL=none`) fails immediately at configure time with `FATAL_ERROR`.
+9. **Sync & IPC scheduler dependency (`SYNC` / `IPC` -> `SCHED`):** Activating a `SYNC` or `IPC` module (`MOD_HAS_SYNC == 1` or `MOD_HAS_IPC == 1`) without an active `SCHED` provider fails at configure time (`FATAL_ERROR`) and compile time (`#error` in `config_check.h`).
 
 ---
 
@@ -130,6 +133,6 @@ Whether a module links **`STATIC`** directly into `kernel.elf` (via `.mod_init.*
 | `MOD_KERNEL` | `none` / `baremetal` / `rtos` | Selects execution tier (opt-in default `none`; profiles set `rtos` or `baremetal`). |
 | `CPU_FLAGS`, `MODOS_RUST_TARGET` | `-mcpu=cortex-m3 -mthumb`, `thumbv7m-none-eabi` | Target ISA compiler/linker flags and explicit Rust target triple required by board `.conf` whenever `.rs` files are compiled. |
 | `ARCH_HAS_MPU`, `ARCH_HAS_MMU`, `ARCH_HAS_FPU`, `ARCH_HAS_HYP`, `SOC_HAS_UART` | Set by board `.conf` | Hardware capability flags validated at configure/compile time and emitted into `modos_autoconf.h`. |
-| `MOD_HAS_<CAP>`, `MOD_COUNT_<CAP>` (`ARCH`, `SOC`, `BOARD`, `RUNTIME`, `HAL_CPU`, `HAL_TIMER`, `HAL_MEM`, `HAL_BUS`, `HAL_UART`, `BOOT`, `BUS`, `HW`, `TIME`, `SCHED`, `DEVICE`, `IO`, `ALLOC`, `MM`) | Auto-generated (`1`/`0` and `<N>`) in `modos_autoconf.h` | Capability flags and provider counts driven by `PROVIDES` (multi-instance, e.g., `HAL_UART`, `HAL_BUS`) and `PROVIDES_EXCLUSIVE` (singleton, e.g., `BOOT`, `BUS`, `TIME`, `SCHED`, `DEVICE`, `IO`). |
-| `CONFIG_SYSCLK_HZ`, `CONFIG_SYS_TICK_HZ`, `CONFIG_MAX_TASKS`, `CONFIG_MAX_BUS_HANDLES`, `CONFIG_TASK_STACK_SIZE`, `CONFIG_IDLE_STACK_SIZE` | `12000000ULL`, `100`, `8`, `16`, `1024`, `256` | Board clock (`ULL` exported from board `.conf` / `board.cmake`), system tick rate, max tasks, initial bus handle slots (auto-expanded via `alloc.h` when `MOD_HAS_ALLOC=1`), and stack sizes. |
+| `MOD_HAS_<CAP>`, `MOD_COUNT_<CAP>` (`ARCH`, `SOC`, `BOARD`, `RUNTIME`, `HAL_CPU`, `HAL_TIMER`, `HAL_MEM`, `HAL_BUS`, `HAL_UART`, `BOOT`, `BUS`, `HW`, `TIME`, `SCHED`, `SYNC`, `IPC`, `DEVICE`, `IO`, `ALLOC`, `MM`, `CONSOLE`) | Auto-generated (`1`/`0` and `<N>`) in `modos_autoconf.h` | Capability flags and provider counts driven by `PROVIDES` (multi-instance, e.g., `HAL_UART`, `HAL_BUS`) and `PROVIDES_EXCLUSIVE` (singleton, e.g., `BOOT`, `BUS`, `TIME`, `SCHED`, `SYNC`, `IPC`, `DEVICE`, `IO`). |
+| `CONFIG_SYSCLK_HZ`, `CONFIG_SYS_TICK_HZ`, `CONFIG_MAX_TASKS`, `CONFIG_MAX_PRIORITIES`, `CONFIG_MAX_BUS_HANDLES`, `CONFIG_TASK_STACK_SIZE`, `CONFIG_IDLE_STACK_SIZE` | `12000000ULL`, `100`, `8`, `32`, `16`, `1024`, `512` | Board clock (`ULL` exported from board `.conf` / `board.cmake`), tick rate, max tasks, priority levels (`1..32` for `sched_prio`), initial bus handle slots (auto-expanded via `alloc.h` when `MOD_HAS_ALLOC=1`), and stack sizes (`512`B idle stack accommodates `-O0` tickless idle + priority timeout PI de-boost callbacks). |
 | `CONFIG_UART_IRQ_SAFE`, `CONFIG_USERSPACE`, `CONFIG_ENABLE_MPU`, `CONFIG_ENABLE_MMU`, `CONFIG_ENABLE_LOADER`, `CONFIG_TICKLESS_IDLE`, `CONFIG_64BIT_TICKS` | `ON`, `OFF`, `OFF`, `OFF`, `OFF`, `OFF`, `OFF` | UART IRQ lock, userspace isolation, MPU/MMU, dynamic ELF loader, Stage 3 tickless idle (`hal/timer` + `k_time_tickless_sleep()`), and 64-bit ticks. |

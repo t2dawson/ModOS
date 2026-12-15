@@ -50,6 +50,13 @@ modos_define_kernel(
 )
 ```
 
+### Auto-Injected `modos_autoconf.h` (C & C++20 Modules)
+
+`modos_define_module()` automatically passes `-include ${CMAKE_BINARY_DIR}/modos_inc/modos_autoconf.h` to every C and C++20 source file in both `STATIC` and `DYNAMIC` builds. As a result, module `.c` and `.cpp` implementation files do **not** need to `#include "modos_autoconf.h"` to read `CONFIG_*`, `MOD_HAS_*`, `MOD_COUNT_*`, or `ARCH_HAS_*` macros.
+
+- **Contract headers (`include/`) keep `#include "modos_autoconf.h"`:** Canonical headers in `include/kernel/public/*.h`, `include/hal/*.h`, and `include/common/config_check.h` explicitly `#include "modos_autoconf.h"` because `modos_sdk` exports `build/sdk/include/modos_autoconf.h`, allowing standalone out-of-tree drivers and applications to compile cleanly with just `-Ibuild/sdk/include` (without relying on CMake's `-include` flag).
+- **Assembly & Rust modules:** `.s`/`.rs` sources are not compiled with `-include`; Assembly or `#![no_std]` Rust modules that inspect `MOD_HAS_*` or `CONFIG_*` can check generated flags or include `modos_autoconf.h` directly as needed.
+
 ---
 
 ## 2. Zero-Overhead Binding & Optional Hooks in Layers 0–2
@@ -76,7 +83,8 @@ If `cm3_wfi_idle` does not match `hal_cpu_idle`'s exact signature, compilation f
 ### B. Optional Hooks (`__attribute__((weak))`) & Capability Pass-Throughs
 
 - **Downward reschedule callbacks & weak hooks:** Reschedule selection flows strictly downward (`Layer 2 -> Layer 1 -> Layer 0`): Layer 2 schedulers register their selection callback via `hal_set_reschedule_cb()` -> `__arch_set_reschedule_cb()` and bind `hal_context_set_cur()` / `hal_context_set_next()` (`hal_context_t` / `arch_context_t`) without Layer 0/1 ever knowing `tcb_t`. For tick and syscall entry, Layer 0 defines `__attribute__((weak))` hooks (`__arch_on_tick`, `__arch_on_syscall`) bridged through Layer 1 (`hal_on_tick`) into Layer 2 `.c` files via `MOD_FUNC_IMPL(...)` (and when `MOD_HAS_HAL_CPU == 0`, `hal_cpu.h` passes `hal_set_reschedule_cb()` / `hal_context_set_*()` inline while `kernel/time/time.c` aliases `__arch_on_tick` directly—never inside a multi-included header and never including `arch/irq.h`).
-- **Capability pass-throughs & annotations (`ARCH_HAS_*`, `MOD_HAS_*`):** Every `include/` contract header documents its governing capability token at the top of the file (`/* Capability: PROVIDES_EXCLUSIVE HAL_CPU */` or `/* Capability: PROVIDES HAL_UART (multi-instance) */`). When a capability (`HAL_CPU`, `HAL_TIMER`, `HAL_MEM`, `HAL_UART`, `TIME`, `IO`, `DEVICE`, `SCHED`, `ALLOC`) is not provided by any active module (`MOD_HAS_<CAP> == 0`), headers expose `static inline` pass-throughs or stubs.
+- **Capability pass-throughs & annotations (`ARCH_HAS_*`, `MOD_HAS_*`):** Every `include/` contract header documents its governing capability token at the top of the file (`/* Capability: PROVIDES_EXCLUSIVE HAL_CPU */` or `/* Capability: PROVIDES HAL_UART (multi-instance) */`). When a capability (`HAL_CPU`, `HAL_TIMER`, `HAL_MEM`, `HAL_UART`, `TIME`, `IO`, `DEVICE`, `SCHED`, `SYNC`, `IPC`, `ALLOC`) is not provided by any active module (`MOD_HAS_<CAP> == 0`), headers expose `static inline` pass-throughs or minimal stubs.
+- **Opaque public storage (`os_waitq_storage_t` vs. `k_wait_queue_t`):** Public Layer 3/4 structs (`k_sem_t`, `k_mutex_t`, `k_msgq_t`) reserve pointer-sized/aligned wait-queue storage via `os_waitq_storage_t` (`include/kernel/public/status.h`), while Layer 2 overlays its internal `k_wait_queue_t` (`head`/`tail` pointers) in `include/kernel/internal/sched.h` with `_Static_assert` size/alignment checks—keeping scheduler internals and `tcb_t` hidden from Layers 3 and 4.
 
 ### C. Opt-In `ops` Adapters: Generic HAL Buses (`hal_bus_ops_t`) & Composite Schedulers (`sched_composite`)
 
@@ -254,7 +262,7 @@ static RUST_SENSOR_HOOK: extern "C" fn() = rust_sensor_init;
 
 Every build (or `cmake --build build --target modos_sdk`) exports a self-contained public SDK tree under `${CMAKE_BINARY_DIR}/sdk/`:
 
-- `build/sdk/include/kernel/public/*.h` (`bus.h`, `device.h`, `hw.h`, `io.h`, `task.h`, `time.h`)
+- `build/sdk/include/kernel/public/*.h` (`bus.h`, `device.h`, `hw.h`, `io.h`, `ipc.h`, `status.h`, `sync.h`, `task.h`, `time.h`)
 - `build/sdk/include/common/*.h` (`config_check.h`, `module.h`)
 - `build/sdk/include/modos_autoconf.h`
 - `build/sdk/lib/libmodos_public_api.a`

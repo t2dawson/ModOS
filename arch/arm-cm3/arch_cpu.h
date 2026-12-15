@@ -121,6 +121,18 @@ static inline void __arch_wfi(void)
 	__asm volatile ("wfi");
 }
 
+static inline bool __arch_in_isr(void)
+{
+	/*
+	 * ARMv7-M IPSR[8:0] holds the active exception number:
+	 *   0 = Thread mode (task/background execution), non-zero = Handler mode (ISR).
+	 */
+	uint32_t ipsr;
+
+	__asm__ volatile ("mrs %0, ipsr" : "=r" (ipsr));
+	return (ipsr & 0x1FFUL) != 0UL;
+}
+
 static inline uintptr_t __arch_irq_save(void)
 {
 	uint32_t state;
@@ -138,8 +150,12 @@ static inline uintptr_t __arch_irq_save(void)
 
 static inline void __arch_irq_restore(uintptr_t state)
 {
-	/* Restore caller's previous PRIMASK bit rather than unconditionally enabling. */
-	__asm volatile ("msr primask, %0" : : "r" ((uint32_t)state) : "memory");
+	/*
+	 * Restore caller's previous PRIMASK bit rather than unconditionally enabling.
+	 * ISB flushes the pipeline so any newly unmasked pending interrupt is taken
+	 * immediately before subsequent instructions execute.
+	 */
+	__asm volatile ("msr primask, %0\nisb" : : "r" ((uint32_t)state) : "memory");
 }
 
 static inline void __arch_trigger_reschedule(void)

@@ -12,6 +12,7 @@
  * reschedule callback registration downward into Layer 0 arch/context.h.
  * Timer configuration lives in include/hal/hal_timer.h.
  */
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -90,6 +91,11 @@ hal_irq_state_t hal_irq_save(void)
 void hal_irq_restore(hal_irq_state_t state)
 {
 	__arch_irq_restore((uintptr_t)state);
+}
+
+bool hal_cpu_in_irq(void)
+{
+	return __arch_in_isr();
 }
 
 uintptr_t *hal_stack_init(uintptr_t *stack_top, hal_task_entry_t entry,
