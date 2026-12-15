@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright 2026 ModOS Contributors */
+
 /*
  * Layer 2 Kernel IRQ Probe Module (tests/stage4_irq_probe/stage4_irq_probe.c).
  *

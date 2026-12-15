@@ -1,6 +1,6 @@
-# modOS Design & Verification Rubric
+# ModOS Design & Verification Rubric
 
-Before finishing ANY code generation, module addition, or refactoring task in `modOS`, verify all changes against every rule below. If any check fails, fix the code before reporting completion.
+Before finishing ANY code generation, module addition, or refactoring task in `ModOS`, verify all changes against every rule below. If any check fails, fix the code before reporting completion.
 
 ---
 

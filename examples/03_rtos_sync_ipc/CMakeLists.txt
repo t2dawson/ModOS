@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 ModOS Contributors
+
 # Layer 4 User Application Module: 03_rtos_sync_ipc
 #
 # Deployment mode (STATIC vs DYNAMIC) is controlled strictly by the active .conf

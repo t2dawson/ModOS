@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright 2026 ModOS Contributors */
+
 #ifndef ARCH_TIMER_H
 #define ARCH_TIMER_H
 

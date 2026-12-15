@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright 2026 ModOS Contributors */
+
 #ifndef SOC_LM3S6965_UART_H
 #define SOC_LM3S6965_UART_H
 

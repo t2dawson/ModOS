@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 ModOS Contributors
+
 # Layer 0 Runtime Startup Module (runtime/)
 #
 # Language-agnostic runtime module (implementable in Assembly, C, C++20, or

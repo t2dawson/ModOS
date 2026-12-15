@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 ModOS Contributors
+
 # Layer 2 Exclusive Kernel Module: Synchronization Primitives (sync)
 #
 # Claims PROVIDES_EXCLUSIVE SYNC so configure-time guards and MOD_HAS_SYNC

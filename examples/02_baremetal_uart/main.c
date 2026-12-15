@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright 2026 ModOS Contributors */
+
 /*
  * Layer 4 Bare-Metal / Raw Example: Single-Entry UART & Timer-Driven Sleep.
  *
@@ -43,7 +46,7 @@ static void print_tick_val(mod_tick_t val)
 int main(void)
 {
 #if defined(MOD_KERNEL_BAREMETAL)
-	os_puts("modOS baremetal OS mode (MOD_KERNEL=baremetal) running!\n");
+	os_puts("ModOS baremetal OS mode (MOD_KERNEL=baremetal) running!\n");
 	for (;;) {
 		os_puts("[Baremetal] tick=");
 		print_tick_val(os_get_ticks());
@@ -51,11 +54,11 @@ int main(void)
 		os_sleep_ms(250U);
 	}
 #elif defined(MOD_KERNEL_NONE)
-	os_puts("modOS raw metal mode (MOD_KERNEL=none) running!\n");
+	os_puts("ModOS raw metal mode (MOD_KERNEL=none) running!\n");
 	(void)os_get_ticks();
 	os_sleep_ms(0U);
 #else
-	os_puts("modOS mode running!\n");
+	os_puts("ModOS mode running!\n");
 #endif
 	return 0;
 }

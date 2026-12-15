@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 ModOS Contributors
+
 # Layer 2 Exclusive Kernel Module: Preemptive Round-Robin Scheduler (sched_rr)
 #
 # Claims PROVIDES_EXCLUSIVE SCHED so configure-time guards and MOD_HAS_SCHED

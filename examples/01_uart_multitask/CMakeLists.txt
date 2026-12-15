@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 ModOS Contributors
+
 # Layer 4 User Application Module: 01_uart_multitask
 #
 # Deployment mode (STATIC vs DYNAMIC) is controlled strictly by the active .conf

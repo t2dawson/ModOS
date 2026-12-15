@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright 2026 ModOS Contributors */
+
 #ifndef ARCH_ARM_CM3_CPU_H
 #define ARCH_ARM_CM3_CPU_H
 

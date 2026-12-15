@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright 2026 ModOS Contributors */
+
 #ifndef COMMON_MODULE_H
 #define COMMON_MODULE_H
 

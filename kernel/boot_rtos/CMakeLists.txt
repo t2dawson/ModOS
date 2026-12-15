@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 ModOS Contributors
+
 # Layer 2 Exclusive Kernel Module: RTOS Boot Entry (boot_rtos)
 #
 # Claims PROVIDES_EXCLUSIVE BOOT so boot_rtos and boot_baremetal can never be

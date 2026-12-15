@@ -1,7 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 ModOS Contributors
+
 # =============================================================================
 # cmake/modos_module.cmake
 #
-# Unified multi-language & pre-compiled binary module definition system for modOS.
+# Unified multi-language & pre-compiled binary module definition system for ModOS.
 #
 # Enforces strict adjacent-layer isolation (LAYER 0..4) by attaching ONLY the
 # staged include directory (${CMAKE_BINARY_DIR}/modos_inc/layer<N>) permitted
@@ -181,7 +184,7 @@ function(modos_export_public_sdk)
     # Build static public API archive into ${CMAKE_BINARY_DIR}/sdk/lib/libmodos_public_api.a.
     set(_sdk_abi_src "${CMAKE_BINARY_DIR}/modos_sdk_abi.c")
     file(WRITE "${_sdk_abi_src}"
-        "/* modOS out-of-tree public SDK ABI marker. */\n"
+        "/* ModOS out-of-tree public SDK ABI marker. */\n"
         "const unsigned int __modos_public_sdk_abi_v1 = 1U;\n"
     )
 
@@ -194,7 +197,7 @@ function(modos_export_public_sdk)
 
     add_custom_target(modos_sdk ALL
         DEPENDS modos_public_api_sdk ${_sdk_copied_hdrs}
-        COMMENT "Exporting standalone modOS public SDK -> ${_sdk_root}"
+        COMMENT "Exporting standalone ModOS public SDK -> ${_sdk_root}"
     )
 endfunction()
 

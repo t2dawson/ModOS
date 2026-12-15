@@ -1,6 +1,6 @@
-# Writing a modOS Module
+# Writing a ModOS Module
 
-`modOS` lets you author new modules in **C**, **C++20**, or **`#![no_std]` Rust** across any layer without modifying core OS CMake scripts. This guide covers `modos_define_*` category macros, zero-overhead symbol binding (`MOD_FUNC_IMPL`), composite schedulers, and multi-language examples.
+`ModOS` lets you author new modules in **C**, **C++20**, or **`#![no_std]` Rust** across any layer without modifying core OS CMake scripts. This guide covers `modos_define_*` category macros, zero-overhead symbol binding (`MOD_FUNC_IMPL`), composite schedulers, and multi-language examples.
 
 ---
 
@@ -202,7 +202,7 @@ struct PublicConsole {
 
 template <ConsoleSink S>
 static void print_banner(const S &sink) {
-    sink.puts("Hello from C++20 modOS app!\n");
+    sink.puts("Hello from C++20 ModOS app!\n");
 }
 
 extern "C" int main(void) {

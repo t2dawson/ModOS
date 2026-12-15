@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright 2026 ModOS Contributors */
+
 /*
  * Layer 2 Bare-Metal Boot Module (MOD_KERNEL=baremetal).
  *

@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright 2026 ModOS Contributors */
+
 /*
  * Layer 0 Context Switch & First-Task Launch (ARM Cortex-M3 / ARMv7-M).
  *

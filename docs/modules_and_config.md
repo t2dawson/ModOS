@@ -1,6 +1,6 @@
 # Modules & Configuration Reference
 
-`modOS` replaces Kconfig and `#ifdef` macro soup with a **declarative, composable CMake `.conf` system**, append-only module selection (`modos_add_module`), hardware capability flags, and strict configure/compile-time validation.
+`ModOS` replaces Kconfig and `#ifdef` macro soup with a **declarative, composable CMake `.conf` system**, append-only module selection (`modos_add_module`), hardware capability flags, and strict configure/compile-time validation.
 
 ---
 
@@ -111,7 +111,7 @@ Whether a module links **`STATIC`** directly into `kernel.elf` (via `.mod_init.*
 
 ### Configure-Time (`FATAL_ERROR`) & Compile-Time (`#error`) Guards
 
-`modOS` validates all module combinations before code compiles:
+`ModOS` validates all module combinations before code compiles:
 
 1. **Mandatory Layer 0 boot artifacts:** Missing `soc/startup.c` reset vector, `board/linker.ld` + `board_config.h`, `runtime`, or `arch` ISA flags fails at configure time.
 2. **Kernel-mode & Layer 2 consistency:** Setting `MOD_KERNEL == "none"` while any Layer 2 kernel module is active fails with `FATAL_ERROR`. Any `DYNAMIC` module requires `CONFIG_ENABLE_LOADER=ON` and `MOD_KERNEL != "none"`.

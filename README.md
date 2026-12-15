@@ -1,6 +1,6 @@
-# modOS — The Modular Operating System
+# ModOS — The Modular Operating System
 
-**modOS** is a systems and embedded operating system built around one core philosophy: **"Everything is a module."**
+**ModOS** is a systems and embedded operating system built around one core philosophy: **"Everything is a module."**
 
 Only the canonical `include/` C interface contracts (`common/`, `arch/`, `soc/`, `board/`, `hal/`, `kernel/`) and the irreducible Layer 0 BSP hardware boot chain (`arch/`, `soc/`, `boards/`, `runtime/`) are permanent. Every implementation module across Layers 0–4 (`context.s`, `hal/cpu`, `hal/uart`, `kernel`, `scheduler`, `mm`, `alloc`, `drivers`, `app`, `loader`) can be swapped, shipped as source (`.c`, `.cpp`, `.rs`, `.s`) or pre-compiled binary drops (`.a`, `.elf`, `.so`), invented without editing core CMake scripts, or **removed completely** (`MOD_HAL=none`, `MOD_KERNEL=none`, `MOD_MM=none`) via composable `.conf` files—with zero `#ifdef` spaghetti and zero function-call overhead.
 
@@ -8,7 +8,7 @@ Only the canonical `include/` C interface contracts (`common/`, `arch/`, `soc/`,
 
 ## Architecture & Repository Layout
 
-`modOS` enforces a strict 5-layer bottom-up dependency hierarchy with compile-time include isolation (`modos_inc/`):
+`ModOS` enforces a strict 5-layer bottom-up dependency hierarchy with compile-time include isolation (`modos_inc/`):
 
 ```text
 Layer 4: Application (apps/*, examples/*)                         [modos_app]
@@ -27,7 +27,7 @@ Layer 0: Silicon & BSP Startup (arch/, soc/, boards/, runtime/)   [modos_arch]
 ```
 
 ```text
-modOS/
+ModOS/
 ├── cmake/      # Unified module & .conf engine (modos_module.cmake, modos_config.cmake)
 ├── include/    # Canonical C contracts (common/, arch/, soc/, board/, hal/, kernel/)
 ├── configs/    # Composable .conf presets (boards/, profiles/, lm3s6965_*.conf)
@@ -108,7 +108,7 @@ qemu-system-arm -M lm3s6965evb -nographic -icount shift=3 -kernel build_raw/kern
 
 ## Milestones & Roadmap
 
-`modOS` grows incrementally across architectural stages while tracking seven system-level milestones (with every new capability kept modular, swappable, and removable):
+`ModOS` grows incrementally across architectural stages while tracking seven system-level milestones (with every new capability kept modular, swappable, and removable):
 
 - **Milestone 1:** Full FreeRTOS feature parity on ARM Cortex-M3 (tickless idle [done], O(1) priority scheduling, sync & fixed-size IPC [done], software timers, MPU & syscalls, modular allocation)
 - **Milestone 2:** FreeRTOS parity on RISC-V
@@ -127,4 +127,9 @@ See [docs/architecture.md](docs/architecture.md) for the stage-by-stage breakdow
 - [Architecture Guide](docs/architecture.md) — Unified layer module model, irreducible Layer 0 vs. full removability, OS spectrum, boot/dynamic lifecycle, ABI contracts, and C/C++20/Rust support.
 - [Modules & Configuration Reference](docs/modules_and_config.md) — Declarative `.conf` system, `modos_autoconf.h`, `MOD_*` / `CONFIG_*` / `ARCH_HAS_*` flags, and dependency/privilege guards.
 - [Writing a Module](docs/writing_a_module.md) — `MOD_FUNC_IMPL`, weak hooks, `sched_composite`, Layer 3 drivers, and C/C++20/Rust module tutorials.
-- [Architecture & Verification Rubric](docs/ARCHITECTURE_RUBRIC.md) — Design rules and pre-completion checklist. For any new modifications to `modOS`, run through `docs/ARCHITECTURE_RUBRIC.md` to ensure the rubric is met.
+- [Architecture & Verification Rubric](docs/ARCHITECTURE_RUBRIC.md) — Design rules and pre-completion checklist. For any new modifications to `ModOS`, run through `docs/ARCHITECTURE_RUBRIC.md` to ensure the rubric is met.
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE) (`Apache-2.0`).
+Copyright 2026 ModOS Contributors.

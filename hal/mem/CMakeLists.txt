@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 ModOS Contributors
+
 # Layer 1 Exclusive System HAL Module: Memory Protection & Domains (hal_mem)
 #
 # Claims PROVIDES_EXCLUSIVE HAL_MEM so include/hal/hal_mem.h switches cleanly

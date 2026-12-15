@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 ModOS Contributors
+
 # Layer 0 Board Module: TI LM3S6965EVB
 #
 # Registers board_config.h, board.cmake, and linker.ld (resolved relative to

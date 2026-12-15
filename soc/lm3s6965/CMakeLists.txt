@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 ModOS Contributors
+
 # Layer 0 SoC Module: TI Stellaris LM3S6965
 #
 # Header-only MMIO register map and stateless inline UART primitives.

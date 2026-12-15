@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 ModOS Contributors
+
 # Layer 3 Bus-Agnostic Device Driver Module: System Console (console)
 #
 # Registers a k_driver_t ("modos,console") via include/kernel/public/device.h

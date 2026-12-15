@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 ModOS Contributors
+
 cmake_minimum_required(VERSION 3.16)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -13,7 +16,7 @@ if(NOT CMAKE_CXX_COMPILER)
 endif()
 set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
 
-project(modOS C CXX ASM)
+project(ModOS C CXX ASM)
 
 # -----------------------------------------------------------------------------
 # 1. Load Declarative Configuration (.conf) & Preserve CLI -D Precedence

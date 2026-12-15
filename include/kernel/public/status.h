@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright 2026 ModOS Contributors */
+
 #ifndef MODOS_KERNEL_PUBLIC_STATUS_H
 #define MODOS_KERNEL_PUBLIC_STATUS_H
 

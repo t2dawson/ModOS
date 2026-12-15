@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 ModOS Contributors
+
 # Layer 1 Exclusive System HAL Module: Core CPU, IRQ & Context Bridge (hal_cpu)
 #
 # Claims PROVIDES_EXCLUSIVE HAL_CPU so include/hal/hal_cpu.h switches between

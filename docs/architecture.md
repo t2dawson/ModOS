@@ -1,12 +1,12 @@
-# modOS Architecture Guide
+# ModOS Architecture Guide
 
-This document describes the converged 5-layer architecture of `modOS`: how every layer hosts independently swappable and removable modules (`MOD_MODULE_<UPPER_NAME>=1`), how `static inline` pass-throughs eliminate unused-layer overhead, how the same 5-layer DAG scales across six OS paradigms, and how boot/ABI contracts support C, C++20, and `#![no_std]` Rust modules.
+This document describes the converged 5-layer architecture of `ModOS`: how every layer hosts independently swappable and removable modules (`MOD_MODULE_<UPPER_NAME>=1`), how `static inline` pass-throughs eliminate unused-layer overhead, how the same 5-layer DAG scales across six OS paradigms, and how boot/ABI contracts support C, C++20, and `#![no_std]` Rust modules.
 
 ---
 
 ## 1. Unified Layer-Based Module Model (`LAYER 0`..`4`)
 
-`modOS` enforces a strict adjacent-layer directed acyclic graph (DAG) from silicon to applications. Lower layers **never** include headers from upper layers, and upper layers **never** skip intermediate layers (e.g., Layer 2 never includes Layer 0 `arch/` or `soc/`). Layer-agnostic contracts (`include/common/config_check.h`, `include/common/module.h`) and `modos_autoconf.h` are staged into every layer (`layer0`..`layer4`).
+`ModOS` enforces a strict adjacent-layer directed acyclic graph (DAG) from silicon to applications. Lower layers **never** include headers from upper layers, and upper layers **never** skip intermediate layers (e.g., Layer 2 never includes Layer 0 `arch/` or `soc/`). Layer-agnostic contracts (`include/common/config_check.h`, `include/common/module.h`) and `modos_autoconf.h` are staged into every layer (`layer0`..`layer4`).
 
 ```text
 Layer 4: Application (apps/*, examples/*, user services)        [modos_app]
@@ -49,7 +49,7 @@ Users can invent and plug in new source modules (`.c`, `.cpp`, `.rs`, `.s`) or p
 
 ## 2. Irreducible Layer 0 vs. Full Removability
 
-In `modOS`, **"Everything is a module"** means only the canonical `include/` C interface contracts (`common/`, `arch/`, `soc/`, `board/`, `hal/`, `kernel/`) and the **irreducible Layer 0 BSP boot chain** (`arch/`, `soc/`, `boards/`, `runtime/`) are permanent:
+In `ModOS`, **"Everything is a module"** means only the canonical `include/` C interface contracts (`common/`, `arch/`, `soc/`, `board/`, `hal/`, `kernel/`) and the **irreducible Layer 0 BSP boot chain** (`arch/`, `soc/`, `boards/`, `runtime/`) are permanent:
 
 1. **`arch/` (`PROVIDES_EXCLUSIVE ARCH`):** Provides target ISA compiler/linker flags (`CPU_FLAGS`), vector/reset entry (`startup.c`), weak arch-to-kernel hooks (`include/arch/irq.h`), stateless cycle-level timer primitives (`include/arch/timer.h`: `__arch_timer_freq_hz()`, `ARCH_TIMER_MAX_CYCLES`, `__arch_timer_start/resume/oneshot/stop_and_elapsed`), and conditional `context.s`.
 2. **`soc/` (`PROVIDES_EXCLUSIVE SOC`):** Provides chip MMIO register maps, stateless peripheral primitives, and optional early chip init (`void __soc_init(void);` in `include/soc/soc.h`).
@@ -75,7 +75,7 @@ Every implementation module above the irreducible boot chain is independently sw
 
 ### Zero-Overhead Header Contract Pass-Throughs & Removability Semantics
 
-**What "removable" means in `modOS`:** Removable does **not** mean "everything still behaves identically when the module is removed"—if it did, the module would serve no purpose. Rather, removing a module guarantees that calls against its permanent `include/` contract compile cleanly against a minimal baseline fallback (or no-op stub), while any extra policy or state that module provided (for instance, `hal/timer`'s sub-tick residual drift accumulator) can be omitted altogether if unused or handled cleanly by the layer above or below. Going forward (Stage 4+ and new modules), omitted-module header fallbacks follow one strict rule: either a pure 1-to-1 pass-through (`Layer N -> Layer N-1`) or a minimal no-op/error stub—never subsystem policy or math inside headers.
+**What "removable" means in `ModOS`:** Removable does **not** mean "everything still behaves identically when the module is removed"—if it did, the module would serve no purpose. Rather, removing a module guarantees that calls against its permanent `include/` contract compile cleanly against a minimal baseline fallback (or no-op stub), while any extra policy or state that module provided (for instance, `hal/timer`'s sub-tick residual drift accumulator) can be omitted altogether if unused or handled cleanly by the layer above or below. Going forward (Stage 4+ and new modules), omitted-module header fallbacks follow one strict rule: either a pure 1-to-1 pass-through (`Layer N -> Layer N-1`) or a minimal no-op/error stub—never subsystem policy or math inside headers.
 
 When a module or sub-module is disabled (`MOD_HAL=none`, `hal/uart` or `hal/timer` omitted, `MOD_KERNEL=none`, `MOD_MM=none`, or `MOD_ALLOC=none`), the canonical `include/` header switches to `static inline` pass-throughs:
 - **Stateless HAL forwarding:** With `hal/timer` omitted (`MOD_HAS_HAL_TIMER == 0`), `include/hal/hal_timer.h` maps calls directly to Layer 0's stateless cycle primitives (`__arch_timer_*`) without residual-cycle tracking; with `hal/uart` omitted (`MOD_HAS_HAL_UART == 0`), `include/hal/hal_uart.h` forwards `hal_uart_putc(c)` to `__soc_uart_putc(c)` and implements `hal_uart_puts(s)` inline without building an archive.
@@ -86,7 +86,7 @@ When a module or sub-module is disabled (`MOD_HAL=none`, `hal/uart` or `hal/time
 
 ## 3. Three Execution Tiers & Configurable OS Spectrum
 
-`modOS` supports three execution tiers:
+`ModOS` supports three execution tiers:
 1. **`MOD_KERNEL=rtos`:** Full kernel boot (`kernel/boot_rtos/`) + pluggable scheduler (`kernel/sched_rr/`, etc.) + conditional `context.s` + optional `mm`/`alloc`/`userspace`/`loader`.
 2. **`MOD_KERNEL=baremetal`:** Kernel services (`kernel/device/`, `kernel/io/`, optional `mm`/`alloc`) with `kernel/boot_baremetal/` invoking `main()` -> `hal_cpu_idle()`, without a scheduler or `context.s`.
 3. **`MOD_KERNEL=none`:** Irreducible Layer 0 + `runtime` `.mod_init` + direct `main()`. Zero kernel, zero scheduler, and zero HAL libraries (when HAL modules are omitted).
@@ -106,7 +106,7 @@ The **exact same 5-layer bottom-up DAG** scales across six OS paradigms without 
 
 ## 4. Boot Sequence & Dynamic Module Lifecycle
 
-`modOS` executes a deterministic startup sequence:
+`ModOS` executes a deterministic startup sequence:
 
 ```text
 Reset_Handler (passes boot_args_t *args; NULL on Cortex-M3)
@@ -162,7 +162,7 @@ Only the canonical `include/**/*.h` C interface headers and low-level CPU contex
 
 ## 7. Overall Milestones & Incremental Implementation Stages
 
-`modOS` separates **Overall Milestones** (end-to-end system capabilities) from **Incremental Implementation Stages** (scoped module/contract deliverables). Every feature added across milestones remains independently **swappable and removable** under the same 5-layer DAG rules.
+`ModOS` separates **Overall Milestones** (end-to-end system capabilities) from **Incremental Implementation Stages** (scoped module/contract deliverables). Every feature added across milestones remains independently **swappable and removable** under the same 5-layer DAG rules.
 
 ### Overall Milestones
 

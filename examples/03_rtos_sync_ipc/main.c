@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright 2026 ModOS Contributors */
+
 /*
  * Layer 4 User Application: Stage 4 Priority Scheduler, Sync & IPC Test Suite.
  *

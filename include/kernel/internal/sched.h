@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright 2026 ModOS Contributors */
+
 #ifndef KERNEL_INTERNAL_SCHED_H
 #define KERNEL_INTERNAL_SCHED_H
 

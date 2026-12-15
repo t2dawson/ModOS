@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright 2026 ModOS Contributors */
+
 /*
  * Layer 0 Vector Table & Core Exception Dispatch (ARM Cortex-M3).
  *

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 ModOS Contributors
+
 # Layer 1 Multi-Instance Peripheral Bus HAL: UART (hal_uart)
 #
 # Declares additive PROVIDES HAL_UART HAL_BUS (multiple UART/bus controllers

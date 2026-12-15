@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 ModOS Contributors
+
 # Layer 2 Exclusive Kernel Module: Public Console Output Service (io)
 #
 # Claims PROVIDES_EXCLUSIVE IO so include/kernel/public/io.h switches cleanly
