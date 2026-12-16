@@ -6,25 +6,31 @@
  *
  * Layer 2 Modular Timekeeping Subsystem (kernel/time/time.c).
  *
- * Layer boundary: Includes ONLY common/module.h, Layer 1 HAL (hal/hal_cpu.h,
- * hal/hal_timer.h), and Layer 2 time/config contracts (kernel_config.h,
- * internal/time.h, public/time.h). ZERO arch/, soc/, or scheduler (`sched.h`)
- * includes.
+ * Layer boundary: Includes ONLY common/config_check.h, common/module.h,
+ * Layer 1 HAL (hal/hal_cpu.h, hal/hal_timer.h), and Layer 2 time/config
+ * contracts (kernel_config.h, internal/time.h, public/time.h). ZERO arch/,
+ * soc/, or scheduler (`sched.h`) includes.
  *
  * Design highlights:
- *   - Decoupled tick listeners (`MAX_TICK_LISTENERS = 4`): notifies registered
- *     `k_tick_listener_t` callbacks on every tick without hardcoding `sched_tick()`.
+ *   - Decoupled tick listeners (`MAX_TICK_LISTENERS = 4`) and tickless wake
+ *     probes (`MAX_WAKE_PROBES = 4`): notifies listeners on every tick and
+ *     consults wake probes before oneshot WFI without hardcoding scheduler or
+ *     software-timer headers.
+ *   - Exposes `os_uptime_ns()` via `k_time_ticks_to_ns()` (libgcc-free).
  *   - Computes ceiling tick conversion `((uint64_t)ms * CONFIG_SYS_TICK_HZ + 999ULL) / 1000ULL`
  *     via its exact 32-bit-division algebraic identity (zero libgcc `__aeabi_uldivmod`
  *     under `-nostdlib`), returning immediately when `ms == 0U`.
  *   - Chunks sleeps > `MOD_MAX_SLEEP_TICKS` to preserve signed rollover comparisons.
- *   - Tickless sleep (`k_time_tickless_sleep` / `k_time_advance`): arms Layer 1
- *     oneshot hardware timer with IRQs masked, executes WFI, reconciles elapsed
- *     ticks, and advances `system_ticks` + listeners atomically.
+ *   - Tickless sleep (`k_time_tickless_sleep` / `k_time_advance`): queries wake
+ *     probes, arms Layer 1 oneshot hardware timer with IRQs masked, executes
+ *     WFI, reconciles elapsed ticks, and advances `system_ticks` + listeners
+ *     atomically.
  */
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
+#include "common/config_check.h"
 #include "common/module.h"
 #include "hal/hal_cpu.h"
 #include "hal/hal_timer.h"
@@ -33,10 +39,13 @@
 #include "kernel/public/time.h"
 
 #define MAX_TICK_LISTENERS 4U
+#define MAX_WAKE_PROBES    4U
 
 static volatile mod_tick_t system_ticks = 0U;
 static k_tick_listener_t s_listeners[MAX_TICK_LISTENERS];
 static size_t s_listener_count = 0U;
+static k_wake_probe_t s_wake_probes[MAX_WAKE_PROBES];
+static size_t s_wake_probe_count = 0U;
 static k_sleep_hook_t s_sleep_hook = NULL;
 
 static int time_register_listener(k_tick_listener_t cb)
@@ -66,6 +75,33 @@ static int time_register_listener(k_tick_listener_t cb)
 	return 0;
 }
 
+static int time_register_wake_probe(k_wake_probe_t probe)
+{
+	if (probe == NULL) {
+		return -1;
+	}
+
+	/* Serialize against tickless idle queries and concurrent registrations. */
+	hal_irq_state_t key = hal_irq_save();
+
+	/* Idempotent guard: ignore duplicate registration of the same probe. */
+	for (size_t i = 0U; i < s_wake_probe_count; ++i) {
+		if (s_wake_probes[i] == probe) {
+			hal_irq_restore(key);
+			return 0;
+		}
+	}
+
+	if (s_wake_probe_count >= MAX_WAKE_PROBES) {
+		hal_irq_restore(key);
+		return -1;
+	}
+
+	s_wake_probes[s_wake_probe_count++] = probe;
+	hal_irq_restore(key);
+	return 0;
+}
+
 static void time_register_sleep_hook(k_sleep_hook_t hook)
 {
 	hal_irq_state_t key = hal_irq_save();
@@ -84,6 +120,11 @@ static mod_tick_t time_get_ticks(void)
 #else
 	return system_ticks;
 #endif
+}
+
+static uint64_t time_uptime_ns(void)
+{
+	return k_time_ticks_to_ns((uint64_t)time_get_ticks());
 }
 
 static void time_on_tick(void)
@@ -123,12 +164,28 @@ static void time_tickless_sleep(mod_tick_t requested_ticks)
 	}
 
 	/*
-	 * Mask IRQs across oneshot arming -> WFI -> exit reconciliation so a
-	 * timer wrap or early external IRQ cannot fire between stop/resume and
-	 * double-count or miss a wakeup. On ARMv7-M, WFI wakes on pending IRQs
-	 * even when PRIMASK=1.
+	 * Mask IRQs across wake-probe query -> oneshot arming -> WFI -> exit
+	 * reconciliation so a timer wrap, pending wake deadline, or early external
+	 * IRQ cannot fire between stop/resume and double-count or miss a wakeup.
+	 * On ARMv7-M, WFI wakes on pending IRQs even when PRIMASK=1.
 	 */
 	hal_irq_state_t key = hal_irq_save();
+	if (s_wake_probe_count > 0U) {
+		mod_tick_t now = time_get_ticks();
+		for (size_t i = 0U; i < s_wake_probe_count; ++i) {
+			mod_tick_t pt = 0U;
+			if (s_wake_probes[i](now, &pt)) {
+				if (pt == 0U) {
+					hal_irq_restore(key);
+					return;
+				}
+				if (pt < requested_ticks) {
+					requested_ticks = pt;
+				}
+			}
+		}
+	}
+
 	uint32_t max_hw = hal_timer_max_sleep_ticks();
 	if (max_hw == 0U) {
 		hal_irq_restore(key);
@@ -227,8 +284,10 @@ extern void __arch_on_tick(void);
 MOD_FUNC_IMPL(__arch_on_tick, time_on_tick);
 #endif
 MOD_FUNC_IMPL(k_time_register_listener, time_register_listener);
+MOD_FUNC_IMPL(k_time_register_wake_probe, time_register_wake_probe);
 MOD_FUNC_IMPL(k_time_register_sleep_hook, time_register_sleep_hook);
 MOD_FUNC_IMPL(k_time_advance, time_advance);
 MOD_FUNC_IMPL(k_time_tickless_sleep, time_tickless_sleep);
 MOD_FUNC_IMPL(os_get_ticks, time_get_ticks);
 MOD_FUNC_IMPL(os_sleep_ms, time_sleep_ms);
+MOD_FUNC_IMPL(os_uptime_ns, time_uptime_ns);

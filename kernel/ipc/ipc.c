@@ -14,13 +14,17 @@
  * Design highlights:
  *   - Freestanding byte-copy helper (`_ipc_copy`) avoids libc `memcpy`.
  *   - Per-task blocked-buffer pointers (`s_wait_tx_buf[]`, `s_wait_rx_buf[]`)
- *     enable zero-steal direct handoffs across both task and ISR paths:
- *       * Send with a waiting receiver copies directly into `rx_buf` without
- *         touching the ring buffer, preventing preemption steals.
+ *     and peeker flags (`s_wait_is_peeker[]`) enable zero-steal direct handoffs
+ *     across both task and ISR paths:
+ *       * Send/overwrite with waiting receivers copies directly to any leading
+ *         blocked peekers before waking at most one destructive receiver into
+ *         `rx_buf` without touching `q->buf`; if only peekers waited, `msg` is
+ *         also stored into `q->buf`.
  *       * Recv on a full queue pops a message and immediately promotes the
  *         head blocked sender's `tx_buf` into the freed slot.
- *   - Non-ISR APIs (`k_msgq_init`, `k_msgq_send`, `k_msgq_recv`, `k_msgq_purge`)
- *     uniformly reject ISR callers with `OS_EPERM`.
+ *   - Non-ISR APIs (`k_msgq_init`, `k_msgq_send`, `k_msgq_recv`,
+ *     `k_msgq_overwrite`, `k_msgq_peek`, `k_msgq_purge`) uniformly reject ISR
+ *     callers with `OS_EPERM`.
  */
 
 #include <stdbool.h>
@@ -46,6 +50,7 @@ _Static_assert(_Alignof(k_wait_queue_t) == _Alignof(void *),
  */
 static const void *s_wait_tx_buf[CONFIG_MAX_TASKS];
 static void       *s_wait_rx_buf[CONFIG_MAX_TASKS];
+static bool        s_wait_is_peeker[CONFIG_MAX_TASKS];
 
 static void _ipc_copy(void *dst, const void *src, size_t n)
 {
@@ -83,27 +88,53 @@ static void _ipc_recv_on_timeout(tcb_t *task)
 	if (task != NULL && (uint32_t)task->id < (uint32_t)CONFIG_MAX_TASKS) {
 		hal_irq_state_t key = hal_irq_save();
 		s_wait_rx_buf[task->id] = NULL;
+		s_wait_is_peeker[task->id] = false;
 		hal_irq_restore(key);
 	}
 }
 
 /*
- * Shared non-blocking send helper (caller holds hal_irq_save() lock).
- * When a receiver is already blocked (`q->recv_waiters` non-empty, `used == 0`),
- * delivers `msg` directly into its `s_wait_rx_buf` without enqueueing into
- * `q->buf` (zero-steal). Otherwise appends into the ring buffer if space exists.
+ * Shared waiter-delivery helper (caller holds hal_irq_save() lock).
+ * Pops consecutive blocked peekers from `q->recv_waiters`, copies `msg` into
+ * each peeker's `s_wait_rx_buf`, clears its per-task wait state, and continues.
+ * Stops on the first destructive receiver (`!is_peeker`) and returns `true` so
+ * the caller skips enqueueing `msg` into `q->buf`. Returns `false` if only
+ * peekers (or no waiters) were present so the caller stores `msg` into `q->buf`.
  */
-static os_status_t _msgq_try_send_locked(k_msgq_t *q, const void *msg)
+static bool _msgq_deliver_to_waiters_locked(k_msgq_t *q, const void *msg)
 {
-	tcb_t *rx_task = sched_unblock_one(sched_waitq_from_storage(&q->recv_waiters), OS_OK);
-	if (rx_task != NULL) {
+	for (;;) {
+		tcb_t *rx_task = sched_unblock_one(sched_waitq_from_storage(&q->recv_waiters), OS_OK);
+		if (rx_task == NULL) {
+			return false;
+		}
+
+		bool is_peeker = false;
 		if ((uint32_t)rx_task->id < (uint32_t)CONFIG_MAX_TASKS) {
 			void *rx_buf = s_wait_rx_buf[rx_task->id];
+			is_peeker = s_wait_is_peeker[rx_task->id];
 			s_wait_rx_buf[rx_task->id] = NULL;
+			s_wait_is_peeker[rx_task->id] = false;
 			if (rx_buf != NULL) {
 				_ipc_copy(rx_buf, msg, q->msg_size);
 			}
 		}
+
+		if (!is_peeker) {
+			return true;
+		}
+	}
+}
+
+/*
+ * Shared non-blocking send helper (caller holds hal_irq_save() lock).
+ * When `recv_waiters` is non-empty (`used == 0`), hands off `msg` directly to
+ * any leading peekers and the first destructive receiver (zero-steal). If no
+ * destructive receiver waited, appends `msg` into the ring buffer if space exists.
+ */
+static os_status_t _msgq_try_send_locked(k_msgq_t *q, const void *msg)
+{
+	if (q->used == 0U && _msgq_deliver_to_waiters_locked(q, msg)) {
 		return OS_OK;
 	}
 
@@ -118,6 +149,45 @@ static os_status_t _msgq_try_send_locked(k_msgq_t *q, const void *msg)
 		q->tail = 0U;
 	}
 	q->used++;
+	return OS_OK;
+}
+
+/*
+ * Shared capacity-1 mailbox overwrite helper (caller holds hal_irq_save() lock).
+ * Strictly rejects queues with `capacity != 1U` (`OS_EINVAL`). When empty and
+ * waiters exist, hands off to peekers / first destructive receiver; otherwise
+ * overwrites slot 0 in place (`head = tail = 0U, used = 1U`).
+ */
+static os_status_t _msgq_try_overwrite_locked(k_msgq_t *q, const void *msg)
+{
+	if (q->capacity != 1U) {
+		return OS_EINVAL;
+	}
+
+	if (q->used == 0U && _msgq_deliver_to_waiters_locked(q, msg)) {
+		return OS_OK;
+	}
+
+	_ipc_copy(q->buf, msg, q->msg_size);
+	q->head = 0U;
+	q->tail = 0U;
+	q->used = 1U;
+	return OS_OK;
+}
+
+/*
+ * Shared non-blocking peek helper (caller holds hal_irq_save() lock).
+ * Copies the oldest queued message (`q->head`) into `msg_out` without
+ * modifying `head`, `tail`, `used`, or waking `send_waiters`.
+ */
+static os_status_t _msgq_try_peek_locked(const k_msgq_t *q, void *msg_out)
+{
+	if (q->used == 0U) {
+		return OS_EBUSY;
+	}
+
+	const uint8_t *slot = (const uint8_t *)q->buf + ((size_t)q->head * q->msg_size);
+	_ipc_copy(msg_out, slot, q->msg_size);
 	return OS_OK;
 }
 
@@ -229,7 +299,10 @@ static os_status_t ipc_msgq_send(k_msgq_t *q, const void *msg, uint32_t timeout_
 	return rc;
 }
 
-static os_status_t ipc_msgq_recv(k_msgq_t *q, void *msg_out, uint32_t timeout_ms)
+static os_status_t _msgq_recv_or_peek(k_msgq_t *q,
+                                      void *msg_out,
+                                      uint32_t timeout_ms,
+                                      bool is_peeker)
 {
 	if (hal_cpu_in_irq()) {
 		return OS_EPERM;
@@ -244,7 +317,10 @@ static os_status_t ipc_msgq_recv(k_msgq_t *q, void *msg_out, uint32_t timeout_ms
 		return OS_EINVAL;
 	}
 
-	if (_msgq_try_recv_locked(q, msg_out) == OS_OK) {
+	os_status_t try_rc = is_peeker
+	                   ? _msgq_try_peek_locked(q, msg_out)
+	                   : _msgq_try_recv_locked(q, msg_out);
+	if (try_rc == OS_OK) {
 		hal_irq_restore(key);
 		return OS_OK;
 	}
@@ -262,6 +338,7 @@ static os_status_t ipc_msgq_recv(k_msgq_t *q, void *msg_out, uint32_t timeout_ms
 	}
 
 	s_wait_rx_buf[curr->id] = msg_out;
+	s_wait_is_peeker[curr->id] = is_peeker;
 	os_status_t rc = sched_block_current(sched_waitq_from_storage(&q->recv_waiters),
 	                                   timeout_ms, _ipc_recv_on_timeout, key);
 	if (rc != OS_OK) {
@@ -269,9 +346,20 @@ static os_status_t ipc_msgq_recv(k_msgq_t *q, void *msg_out, uint32_t timeout_ms
 		if (s_wait_rx_buf[curr->id] == msg_out) {
 			s_wait_rx_buf[curr->id] = NULL;
 		}
+		s_wait_is_peeker[curr->id] = false;
 		hal_irq_restore(clean_key);
 	}
 	return rc;
+}
+
+static os_status_t ipc_msgq_recv(k_msgq_t *q, void *msg_out, uint32_t timeout_ms)
+{
+	return _msgq_recv_or_peek(q, msg_out, timeout_ms, false);
+}
+
+static os_status_t ipc_msgq_peek(k_msgq_t *q, void *msg_out, uint32_t timeout_ms)
+{
+	return _msgq_recv_or_peek(q, msg_out, timeout_ms, true);
 }
 
 static os_status_t ipc_msgq_send_from_isr(k_msgq_t *q, const void *msg)
@@ -304,6 +392,48 @@ static os_status_t ipc_msgq_recv_from_isr(k_msgq_t *q, void *msg_out)
 	}
 
 	os_status_t rc = _msgq_try_recv_locked(q, msg_out);
+	hal_irq_restore(key);
+	return rc;
+}
+
+static os_status_t ipc_msgq_overwrite_from_isr(k_msgq_t *q, const void *msg)
+{
+	if (msg == NULL) {
+		return OS_EINVAL;
+	}
+
+	hal_irq_state_t key = hal_irq_save();
+	if (!_msgq_is_valid(q)) {
+		hal_irq_restore(key);
+		return OS_EINVAL;
+	}
+
+	os_status_t rc = _msgq_try_overwrite_locked(q, msg);
+	hal_irq_restore(key);
+	return rc;
+}
+
+static os_status_t ipc_msgq_overwrite(k_msgq_t *q, const void *msg)
+{
+	if (hal_cpu_in_irq()) {
+		return OS_EPERM;
+	}
+	return ipc_msgq_overwrite_from_isr(q, msg);
+}
+
+static os_status_t ipc_msgq_peek_from_isr(k_msgq_t *q, void *msg_out)
+{
+	if (msg_out == NULL) {
+		return OS_EINVAL;
+	}
+
+	hal_irq_state_t key = hal_irq_save();
+	if (!_msgq_is_valid(q)) {
+		hal_irq_restore(key);
+		return OS_EINVAL;
+	}
+
+	os_status_t rc = _msgq_try_peek_locked(q, msg_out);
 	hal_irq_restore(key);
 	return rc;
 }
@@ -345,6 +475,7 @@ static os_status_t ipc_msgq_purge(k_msgq_t *q)
 	     t = sched_waitq_next(t)) {
 		if ((uint32_t)t->id < (uint32_t)CONFIG_MAX_TASKS) {
 			s_wait_rx_buf[t->id] = NULL;
+			s_wait_is_peeker[t->id] = false;
 		}
 	}
 
@@ -364,5 +495,9 @@ MOD_FUNC_IMPL(k_msgq_send, ipc_msgq_send);
 MOD_FUNC_IMPL(k_msgq_recv, ipc_msgq_recv);
 MOD_FUNC_IMPL(k_msgq_send_from_isr, ipc_msgq_send_from_isr);
 MOD_FUNC_IMPL(k_msgq_recv_from_isr, ipc_msgq_recv_from_isr);
+MOD_FUNC_IMPL(k_msgq_overwrite, ipc_msgq_overwrite);
+MOD_FUNC_IMPL(k_msgq_overwrite_from_isr, ipc_msgq_overwrite_from_isr);
+MOD_FUNC_IMPL(k_msgq_peek, ipc_msgq_peek);
+MOD_FUNC_IMPL(k_msgq_peek_from_isr, ipc_msgq_peek_from_isr);
 MOD_FUNC_IMPL(k_msgq_count, ipc_msgq_count);
 MOD_FUNC_IMPL(k_msgq_purge, ipc_msgq_purge);

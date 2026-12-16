@@ -23,8 +23,11 @@ configs/
 │   ├── rtos_rr.conf
 │   ├── rtos_prio.conf
 │   └── baremetal.conf
-├── lm3s6965_rtos.conf      # Top-level master .conf composing board + profile + HAL + driver + app
-├── lm3s6965_rtos_prio.conf # O(1) priority RTOS + sync/IPC test suite & Stage 4 IRQ probe
+├── lm3s6965_rtos.conf                 # Top-level master .conf composing board + profile + HAL + driver + app
+├── lm3s6965_rtos_prio.conf            # O(1) priority RTOS + sync/IPC test suite & Stage 4 IRQ probe
+├── lm3s6965_rtos_stage4_5.conf        # Priority RTOS + swtimer_daemon, notify, IPC overwrite/peek & Stage 4.5 probe
+├── lm3s6965_rtos_rr_swtimer_isr.conf  # Round-robin RTOS + direct-ISR swtimer_isr, notify & Stage 4.5 probe
+├── lm3s6965_baremetal_swtimer_isr.conf # Bare-metal kernel services + direct-ISR swtimer_isr & Stage 4.5 probe
 ├── lm3s6965_baremetal.conf
 └── lm3s6965_raw.conf
 ```
@@ -62,7 +65,7 @@ modos_add_static_app(examples/01_uart_multitask)
 Modules are added declaratively from `.conf` files without editing core CMake scripts:
 
 ```cmake
-modos_add_module(<path> [LAYER <0..4>] [STATIC|DYNAMIC] [PROVIDES <caps...>] [PROVIDES_EXCLUSIVE <caps...>])
+modos_add_module(<path> [LAYER <0..4>] [STATIC|DYNAMIC] [PROVIDES <caps...>] [PROVIDES_EXCLUSIVE <caps...>] [REQUIRES <caps...>])
 ```
 
 - **Accepted `<path>` targets (source or pre-compiled binary drops):**
@@ -71,10 +74,11 @@ modos_add_module(<path> [LAYER <0..4>] [STATIC|DYNAMIC] [PROVIDES <caps...>] [PR
   - **Pre-compiled static archives (`.a`):** Registered as `IMPORTED STATIC` targets (supporting `PROVIDES` and `PROVIDES_EXCLUSIVE`) and linked into `kernel.elf` inside `-Wl,--whole-archive`.
   - **Pre-compiled dynamic payloads (`.elf`, `.so`):** Copied directly into `build/rootfs/modules/` (Layer 2/3) or `build/rootfs/bin/` (Layer 4) during build without requiring source files.
   - All paths resolve relative to the repository root or as absolute out-of-tree paths (`modos_define_board` resolves `board.cmake`, `linker.ld`, and `board_config.h` relative to `${CMAKE_CURRENT_SOURCE_DIR}`).
-- **Exclusive vs. Shared Capabilities (`PROVIDES_EXCLUSIVE` vs. `PROVIDES`):**
-  - `PROVIDES_EXCLUSIVE <CAP>` enforces singleton capability ownership dynamically (zero hardcoded singleton lists in CMake): if two active modules claim the same `PROVIDES_EXCLUSIVE` token (e.g., `ARCH`, `SOC`, `BOARD`, `RUNTIME`), configure fails immediately naming both conflicting modules.
+- **Exclusive vs. Shared Capabilities & Dependencies (`PROVIDES_EXCLUSIVE`, `PROVIDES`, `REQUIRES`):**
+  - `PROVIDES_EXCLUSIVE <CAP>` enforces singleton capability ownership dynamically (zero hardcoded singleton lists in CMake): if two active modules claim the same `PROVIDES_EXCLUSIVE` token (e.g., `ARCH`, `SOC`, `BOARD`, `RUNTIME`, `SWTIMER`, `NOTIFY`), configure fails immediately naming both conflicting modules.
   - Both `PROVIDES` and `PROVIDES_EXCLUSIVE` emit `#define MOD_HAS_<CAP> 1` and `#define MOD_COUNT_<CAP> <N>` into `modos_autoconf.h`.
-- **Convenience category aliases (avoid raw `LAYER <N> STATIC` arguments):**
+  - `REQUIRES <CAP...>` declares capability dependencies evaluated in `modos_validate_config()`, failing fast with `FATAL_ERROR` if any required capability has no active provider (for example, `kernel/swtimer_daemon` declares `REQUIRES SCHED TIME`, `kernel/swtimer_isr` declares `REQUIRES TIME`, and `kernel/notify` declares `REQUIRES SCHED`).
+- **Convenience category aliases (avoid raw `LAYER <N> STATIC` arguments; forward optional `PROVIDES` / `PROVIDES_EXCLUSIVE` / `REQUIRES`):**
   - `modos_add_arch(<path>)` -> `modos_add_module(<path> LAYER 0 STATIC)`
   - `modos_add_soc(<path>)` -> `modos_add_module(<path> LAYER 0 STATIC)`
   - `modos_add_board(<path>)` -> `modos_add_module(<path> LAYER 0 STATIC)`
@@ -105,7 +109,7 @@ Whether a module links **`STATIC`** directly into `kernel.elf` (via `.mod_init.*
 | :--- | :--- | :--- | :--- |
 | **Layer 0** (`arch/`, `soc/`, `boards/`, `runtime/`) | Silicon, vectors, SoC/board contracts, runtime, `context.s` | **Strictly `STATIC`** | Required before any loader exists; each claims `PROVIDES_EXCLUSIVE` (`ARCH`, `SOC`, `BOARD`, `RUNTIME`). |
 | **Layer 1** (`hal/`) | Exclusive system HALs (`hal/cpu`, `hal/mem`, `hal/timer` via `PROVIDES_EXCLUSIVE`) & multi-instance bus HALs (`hal/uart`, `hal/i2c`, `hal/spi` via `PROVIDES` + `hal_bus_ops_t`) | **Strictly `STATIC`** | Bootstrap dependency for kernel/loader; omitted units compile as zero-overhead `static inline` pass-throughs (`MOD_HAS_HAL_* == 0`). |
-| **Layer 2** (`kernel/`) | `boot_*` (`BOOT`), `bus` (`BUS`), `time` (`TIME`), `sched_rr` / `sched_prio` (`SCHED`), `sync` (`SYNC`), `ipc` (`IPC`), `device` (`DEVICE`), `io` (`IO`), `hw` (`HW`), `mm_*`, `alloc_*`, `vfs`, `hv` | **`STATIC` default** (opt-in `ALLOW_DYNAMIC TRUE`) | Core boot/bus/time/MM/scheduler/sync/IPC are static; optional subsystems (e.g., `vfs`, filesystems) may opt into `ALLOW_DYNAMIC TRUE`. |
+| **Layer 2** (`kernel/`) | `boot_*` (`BOOT`), `bus` (`BUS`), `time` (`TIME`), `sched_rr` / `sched_prio` (`SCHED`), `sync` (`SYNC`), `ipc` (`IPC`), `swtimer_daemon` / `swtimer_isr` (`SWTIMER`), `notify` (`NOTIFY`), `device` (`DEVICE`), `io` (`IO`), `hw` (`HW`), `mm_*`, `alloc_*`, `vfs`, `hv` | **`STATIC` default** (opt-in `ALLOW_DYNAMIC TRUE`) | Core boot/bus/time/MM/scheduler/sync/IPC/timers/notify are static; optional subsystems (e.g., `vfs`, filesystems) may opt into `ALLOW_DYNAMIC TRUE`. |
 | **Layer 3** (`drivers/`) | Bus-agnostic device drivers (e.g., `drivers/console` over `os_bus_*`) | **`STATIC` or `DYNAMIC`** | Compiled strictly against `common/` + `kernel/public/`; linked via `.mod_init.2` or built into `build/rootfs/modules/` via `.mod_meta`. |
 | **Layer 4** (`examples/`, `apps/`) | User applications, services, & out-of-tree SDK (`build/sdk/`) | **`STATIC` or `DYNAMIC`** | Compiled strictly against `common/` + `kernel/public/` (`modos_sdk` exports `build/sdk/{include,lib}`). |
 
@@ -121,7 +125,8 @@ Whether a module links **`STATIC`** directly into `kernel.elf` (via `.mod_init.*
 6. **Hardware mutual exclusion & capability checks:** `CONFIG_ENABLE_MPU && CONFIG_ENABLE_MMU` fails in both CMake and `config_check.h`; enabling MPU/MMU without matching `ARCH_HAS_MPU`/`ARCH_HAS_MMU` fails at configure time.
 7. **TCB, priority & stack invariants (`include/common/config_check.h`):** `CONFIG_MAX_TASKS < 2`, `CONFIG_MAX_PRIORITIES` outside `[1..32]`, and non-power-of-2 `CONFIG_TASK_STACK_SIZE` fail at configure time (`FATAL_ERROR`) and compile time (`#error`).
 8. **Tickless idle dependency:** Setting `CONFIG_TICKLESS_IDLE=ON` without an active `PROVIDES_EXCLUSIVE TIME` module (`MOD_HAS_TIME == 0`, e.g., `MOD_KERNEL=none`) fails immediately at configure time with `FATAL_ERROR`.
-9. **Sync & IPC scheduler dependency (`SYNC` / `IPC` -> `SCHED`):** Activating a `SYNC` or `IPC` module (`MOD_HAS_SYNC == 1` or `MOD_HAS_IPC == 1`) without an active `SCHED` provider fails at configure time (`FATAL_ERROR`) and compile time (`#error` in `config_check.h`).
+9. **Sync, IPC & Notification scheduler dependency (`SYNC` / `IPC` / `NOTIFY` -> `SCHED`):** Activating a `SYNC`, `IPC`, or `NOTIFY` module (`MOD_HAS_SYNC == 1`, `MOD_HAS_IPC == 1`, or `MOD_HAS_NOTIFY == 1`) without an active `SCHED` provider fails at configure time (`FATAL_ERROR`) and compile time (`#error` in `config_check.h`).
+10. **Declarative `REQUIRES <CAP...>` & Stage 4.5 bounds (`SWTIMER` / `NOTIFY`):** `modos_validate_config()` validates every module's `REQUIRES` tokens against active providers (failing with `FATAL_ERROR` on missing capabilities such as `swtimer_daemon` missing `SCHED`/`TIME`, `swtimer_isr` missing `TIME`, or `notify` missing `SCHED`). Both CMake and `config_check.h` also enforce `CONFIG_SWTIMER_QUEUE_LEN >= 1`, `CONFIG_TASK_NOTIFY_COUNT >= 1`, and non-negative `CONFIG_SWTIMER_TASK_PRIO < CONFIG_MAX_PRIORITIES` when `SWTIMER_DAEMON` is active.
 
 ---
 
@@ -133,6 +138,7 @@ Whether a module links **`STATIC`** directly into `kernel.elf` (via `.mod_init.*
 | `MOD_KERNEL` | `none` / `baremetal` / `rtos` | Selects execution tier (opt-in default `none`; profiles set `rtos` or `baremetal`). |
 | `CPU_FLAGS`, `MODOS_RUST_TARGET` | `-mcpu=cortex-m3 -mthumb`, `thumbv7m-none-eabi` | Target ISA compiler/linker flags and explicit Rust target triple required by board `.conf` whenever `.rs` files are compiled. |
 | `ARCH_HAS_MPU`, `ARCH_HAS_MMU`, `ARCH_HAS_FPU`, `ARCH_HAS_HYP`, `SOC_HAS_UART` | Set by board `.conf` | Hardware capability flags validated at configure/compile time and emitted into `modos_autoconf.h`. |
-| `MOD_HAS_<CAP>`, `MOD_COUNT_<CAP>` (`ARCH`, `SOC`, `BOARD`, `RUNTIME`, `HAL_CPU`, `HAL_TIMER`, `HAL_MEM`, `HAL_BUS`, `HAL_UART`, `BOOT`, `BUS`, `HW`, `TIME`, `SCHED`, `SYNC`, `IPC`, `DEVICE`, `IO`, `ALLOC`, `MM`, `CONSOLE`) | Auto-generated (`1`/`0` and `<N>`) in `modos_autoconf.h` | Capability flags and provider counts driven by `PROVIDES` (multi-instance, e.g., `HAL_UART`, `HAL_BUS`) and `PROVIDES_EXCLUSIVE` (singleton, e.g., `BOOT`, `BUS`, `TIME`, `SCHED`, `SYNC`, `IPC`, `DEVICE`, `IO`). |
+| `MOD_HAS_<CAP>`, `MOD_COUNT_<CAP>` (`ARCH`, `SOC`, `BOARD`, `RUNTIME`, `HAL_CPU`, `HAL_TIMER`, `HAL_MEM`, `HAL_BUS`, `HAL_UART`, `BOOT`, `BUS`, `HW`, `TIME`, `SCHED`, `SYNC`, `IPC`, `SWTIMER`, `NOTIFY`, `DEVICE`, `IO`, `ALLOC`, `MM`, `CONSOLE`) | Auto-generated (`1`/`0` and `<N>`) in `modos_autoconf.h` | Capability flags and provider counts driven by `PROVIDES` (multi-instance, e.g., `HAL_UART`, `HAL_BUS`) and `PROVIDES_EXCLUSIVE` (singleton, e.g., `BOOT`, `BUS`, `TIME`, `SCHED`, `SYNC`, `IPC`, `SWTIMER`, `NOTIFY`, `DEVICE`, `IO`). |
 | `CONFIG_SYSCLK_HZ`, `CONFIG_SYS_TICK_HZ`, `CONFIG_MAX_TASKS`, `CONFIG_MAX_PRIORITIES`, `CONFIG_MAX_BUS_HANDLES`, `CONFIG_TASK_STACK_SIZE`, `CONFIG_IDLE_STACK_SIZE` | `12000000ULL`, `100`, `8`, `32`, `16`, `1024`, `512` | Board clock (`ULL` exported from board `.conf` / `board.cmake`), tick rate, max tasks, priority levels (`1..32` for `sched_prio`), initial bus handle slots (auto-expanded via `alloc.h` when `MOD_HAS_ALLOC=1`), and stack sizes (`512`B idle stack accommodates `-O0` tickless idle + priority timeout PI de-boost callbacks). |
+| `CONFIG_SWTIMER_QUEUE_LEN`, `CONFIG_SWTIMER_TASK_PRIO`, `CONFIG_TASK_NOTIFY_COUNT` | `16`, `24`, `1` | Stage 4.5 software timer daemon queue length (`>= 1`), daemon task priority (`0 .. CONFIG_MAX_PRIORITIES - 1`), and per-task notification slot count (`>= 1`). |
 | `CONFIG_UART_IRQ_SAFE`, `CONFIG_USERSPACE`, `CONFIG_ENABLE_MPU`, `CONFIG_ENABLE_MMU`, `CONFIG_ENABLE_LOADER`, `CONFIG_TICKLESS_IDLE`, `CONFIG_64BIT_TICKS` | `ON`, `OFF`, `OFF`, `OFF`, `OFF`, `OFF`, `OFF` | UART IRQ lock, userspace isolation, MPU/MMU, dynamic ELF loader, Stage 3 tickless idle (`hal/timer` + `k_time_tickless_sleep()`), and 64-bit ticks. |

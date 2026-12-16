@@ -84,4 +84,25 @@
 #error "CONFIG_TASK_STACK_SIZE must be a positive power of 2"
 #endif
 
+/* Task notifications require an active SCHED provider. */
+#if (defined(MOD_HAS_NOTIFY) && MOD_HAS_NOTIFY) && \
+    (!defined(MOD_HAS_SCHED) || !MOD_HAS_SCHED)
+#error "NOTIFY requires an active SCHED module"
+#endif
+
+#if defined(CONFIG_SWTIMER_QUEUE_LEN) && (CONFIG_SWTIMER_QUEUE_LEN < 1)
+#error "CONFIG_SWTIMER_QUEUE_LEN must be >= 1"
+#endif
+
+#if defined(CONFIG_TASK_NOTIFY_COUNT) && (CONFIG_TASK_NOTIFY_COUNT < 1)
+#error "CONFIG_TASK_NOTIFY_COUNT must be >= 1"
+#endif
+
+#if defined(CONFIG_SWTIMER_TASK_PRIO) && \
+    ((CONFIG_SWTIMER_TASK_PRIO < 0) || \
+     (defined(MOD_MODULE_SWTIMER_DAEMON) && MOD_MODULE_SWTIMER_DAEMON && \
+      defined(CONFIG_MAX_PRIORITIES) && (CONFIG_SWTIMER_TASK_PRIO >= CONFIG_MAX_PRIORITIES)))
+#error "CONFIG_SWTIMER_TASK_PRIO must be in [0, CONFIG_MAX_PRIORITIES - 1]"
+#endif
+
 #endif /* COMMON_CONFIG_CHECK_H */

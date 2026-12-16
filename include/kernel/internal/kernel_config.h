@@ -57,4 +57,17 @@
 #define CONFIG_TICKLESS_IDLE 0
 #endif
 
+#ifndef CONFIG_SWTIMER_QUEUE_LEN
+#define CONFIG_SWTIMER_QUEUE_LEN 16U
+#endif
+
+#ifndef CONFIG_SWTIMER_TASK_PRIO
+/* Above OS_TASK_PRIO_DEFAULT (16); hard-RT tasks needing higher prio use 25..31. */
+#define CONFIG_SWTIMER_TASK_PRIO 24U
+#endif
+
+#ifndef CONFIG_TASK_NOTIFY_COUNT
+#define CONFIG_TASK_NOTIFY_COUNT 1U
+#endif
+
 #endif /* KERNEL_INTERNAL_CONFIG_H */

@@ -48,6 +48,12 @@ os_status_t k_msgq_send(k_msgq_t *q, const void *msg, uint32_t timeout_ms);
 os_status_t k_msgq_recv(k_msgq_t *q, void *msg_out, uint32_t timeout_ms);
 os_status_t k_msgq_send_from_isr(k_msgq_t *q, const void *msg);
 os_status_t k_msgq_recv_from_isr(k_msgq_t *q, void *msg_out);
+/* Mailbox-style overwrite for capacity-1 queues (OS_EINVAL if capacity != 1). */
+os_status_t k_msgq_overwrite(k_msgq_t *q, const void *msg);
+os_status_t k_msgq_overwrite_from_isr(k_msgq_t *q, const void *msg);
+/* Non-destructive read of the oldest queued message (without waking send_waiters). */
+os_status_t k_msgq_peek(k_msgq_t *q, void *msg_out, uint32_t timeout_ms);
+os_status_t k_msgq_peek_from_isr(k_msgq_t *q, void *msg_out);
 uint32_t    k_msgq_count(const k_msgq_t *q);
 os_status_t k_msgq_purge(k_msgq_t *q);
 
@@ -86,6 +92,35 @@ static inline os_status_t k_msgq_send_from_isr(k_msgq_t *q, const void *msg)
 }
 
 static inline os_status_t k_msgq_recv_from_isr(k_msgq_t *q, void *msg_out)
+{
+	(void)q;
+	(void)msg_out;
+	return OS_ENOSYS;
+}
+
+static inline os_status_t k_msgq_overwrite(k_msgq_t *q, const void *msg)
+{
+	(void)q;
+	(void)msg;
+	return OS_ENOSYS;
+}
+
+static inline os_status_t k_msgq_overwrite_from_isr(k_msgq_t *q, const void *msg)
+{
+	(void)q;
+	(void)msg;
+	return OS_ENOSYS;
+}
+
+static inline os_status_t k_msgq_peek(k_msgq_t *q, void *msg_out, uint32_t timeout_ms)
+{
+	(void)q;
+	(void)msg_out;
+	(void)timeout_ms;
+	return OS_ENOSYS;
+}
+
+static inline os_status_t k_msgq_peek_from_isr(k_msgq_t *q, void *msg_out)
 {
 	(void)q;
 	(void)msg_out;

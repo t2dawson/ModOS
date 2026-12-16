@@ -6,7 +6,7 @@
 
 ## 1. Named Category Macros (`modos_define_*`)
 
-Every module directory's `CMakeLists.txt` registers itself using the unified `modos_define_*` category macros (all built atop `modos_define_module`, supporting optional `PROVIDES <CAP...>` and `PROVIDES_EXCLUSIVE <CAP...>` capability declarations that emit `MOD_HAS_<CAP>` and `MOD_COUNT_<CAP>` in `modos_autoconf.h`):
+Every module directory's `CMakeLists.txt` registers itself using the unified `modos_define_*` category macros (all built atop `modos_define_module`, supporting optional `PROVIDES <CAP...>`, `PROVIDES_EXCLUSIVE <CAP...>`, and `REQUIRES <CAP...>` capability declarations that emit `MOD_HAS_<CAP>` / `MOD_COUNT_<CAP>` in `modos_autoconf.h` and validate dependencies at configure time):
 
 | Macro | Layer | Purpose |
 | :--- | :--- | :--- |
@@ -25,10 +25,11 @@ Every module directory's `CMakeLists.txt` registers itself using the unified `mo
 - **Multi-file module:** Place a `CMakeLists.txt` (and optional `default.conf`) in the module directory:
 
 ```cmake
-# kernel/my_sched/CMakeLists.txt (declaring PROVIDES SCHED so any custom name works)
+# kernel/my_sched/CMakeLists.txt (declaring PROVIDES_EXCLUSIVE SCHED so any custom name works)
 modos_define_kernel(
     NAME my_custom_policy
-    PROVIDES SCHED
+    PROVIDES_EXCLUSIVE SCHED
+    REQUIRES TIME
     SOURCES my_policy.c
 )
 ```
@@ -83,8 +84,8 @@ If `cm3_wfi_idle` does not match `hal_cpu_idle`'s exact signature, compilation f
 ### B. Optional Hooks (`__attribute__((weak))`) & Capability Pass-Throughs
 
 - **Downward reschedule callbacks & weak hooks:** Reschedule selection flows strictly downward (`Layer 2 -> Layer 1 -> Layer 0`): Layer 2 schedulers register their selection callback via `hal_set_reschedule_cb()` -> `__arch_set_reschedule_cb()` and bind `hal_context_set_cur()` / `hal_context_set_next()` (`hal_context_t` / `arch_context_t`) without Layer 0/1 ever knowing `tcb_t`. For tick and syscall entry, Layer 0 defines `__attribute__((weak))` hooks (`__arch_on_tick`, `__arch_on_syscall`) bridged through Layer 1 (`hal_on_tick`) into Layer 2 `.c` files via `MOD_FUNC_IMPL(...)` (and when `MOD_HAS_HAL_CPU == 0`, `hal_cpu.h` passes `hal_set_reschedule_cb()` / `hal_context_set_*()` inline while `kernel/time/time.c` aliases `__arch_on_tick` directly—never inside a multi-included header and never including `arch/irq.h`).
-- **Capability pass-throughs & annotations (`ARCH_HAS_*`, `MOD_HAS_*`):** Every `include/` contract header documents its governing capability token at the top of the file (`/* Capability: PROVIDES_EXCLUSIVE HAL_CPU */` or `/* Capability: PROVIDES HAL_UART (multi-instance) */`). When a capability (`HAL_CPU`, `HAL_TIMER`, `HAL_MEM`, `HAL_UART`, `TIME`, `IO`, `DEVICE`, `SCHED`, `SYNC`, `IPC`, `ALLOC`) is not provided by any active module (`MOD_HAS_<CAP> == 0`), headers expose `static inline` pass-throughs or minimal stubs.
-- **Opaque public storage (`os_waitq_storage_t` vs. `k_wait_queue_t`):** Public Layer 3/4 structs (`k_sem_t`, `k_mutex_t`, `k_msgq_t`) reserve pointer-sized/aligned wait-queue storage via `os_waitq_storage_t` (`include/kernel/public/status.h`), while Layer 2 overlays its internal `k_wait_queue_t` (`head`/`tail` pointers) in `include/kernel/internal/sched.h` with `_Static_assert` size/alignment checks—keeping scheduler internals and `tcb_t` hidden from Layers 3 and 4.
+- **Capability pass-throughs & annotations (`ARCH_HAS_*`, `MOD_HAS_*`):** Every `include/` contract header documents its governing capability token at the top of the file (`/* Capability: PROVIDES_EXCLUSIVE HAL_CPU */` or `/* Capability: PROVIDES HAL_UART (multi-instance) */`). When a capability (`HAL_CPU`, `HAL_TIMER`, `HAL_MEM`, `HAL_UART`, `TIME`, `IO`, `DEVICE`, `SCHED`, `SYNC`, `IPC`, `SWTIMER`, `NOTIFY`, `ALLOC`) is not provided by any active module (`MOD_HAS_<CAP> == 0`), headers expose `static inline` pass-throughs or minimal stubs.
+- **Opaque public storage (`os_waitq_storage_t` vs. `k_wait_queue_t`, `k_timer_t`):** Public Layer 3/4 structs (`k_sem_t`, `k_mutex_t`, `k_msgq_t`) reserve pointer-sized/aligned wait-queue storage via `os_waitq_storage_t` (`include/kernel/public/status.h`), while Layer 2 overlays its internal `k_wait_queue_t` (`head`/`tail` pointers) in `include/kernel/internal/sched.h` with `_Static_assert` size/alignment checks—keeping scheduler internals and `tcb_t` hidden from Layers 3 and 4 (`kernel/notify` also uses `os_waitq_storage_t` privately per task slot). Likewise, `include/kernel/public/swtimer.h` uses an opaque 64-byte `k_timer_t` (`uint64_t _priv[8]`) so `kernel/swtimer_daemon` and `kernel/swtimer_isr` remain binary-swappable behind the same contract.
 
 ### C. Opt-In `ops` Adapters: Generic HAL Buses (`hal_bus_ops_t`) & Composite Schedulers (`sched_composite`)
 
@@ -262,7 +263,7 @@ static RUST_SENSOR_HOOK: extern "C" fn() = rust_sensor_init;
 
 Every build (or `cmake --build build --target modos_sdk`) exports a self-contained public SDK tree under `${CMAKE_BINARY_DIR}/sdk/`:
 
-- `build/sdk/include/kernel/public/*.h` (`bus.h`, `device.h`, `hw.h`, `io.h`, `ipc.h`, `status.h`, `sync.h`, `task.h`, `time.h`)
+- `build/sdk/include/kernel/public/*.h` (`bus.h`, `device.h`, `hw.h`, `io.h`, `ipc.h`, `notify.h`, `status.h`, `swtimer.h`, `sync.h`, `task.h`, `time.h`)
 - `build/sdk/include/common/*.h` (`config_check.h`, `module.h`)
 - `build/sdk/include/modos_autoconf.h`
 - `build/sdk/lib/libmodos_public_api.a`

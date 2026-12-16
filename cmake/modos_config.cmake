@@ -27,6 +27,7 @@ set(_MODOS_CORE_CAPS
     ARCH SOC BOARD RUNTIME
     HAL_CPU HAL_TIMER HAL_MEM HAL_BUS HAL_UART
     BOOT BUS HW TIME SCHED SYNC IPC DEVICE IO ALLOC MM
+    SWTIMER NOTIFY
     CONSOLE
 )
 
@@ -64,8 +65,8 @@ macro(modos_include _rel_path)
 endmacro()
 
 # Internal argument parser for modos_add_module (keeps macro namespace clean).
-function(_modos_parse_add_module_args out_path out_layer out_mode out_is_dir out_provides out_provides_excl)
-    cmake_parse_arguments(ADD "STATIC;DYNAMIC" "LAYER" "PROVIDES;PROVIDES_EXCLUSIVE" ${ARGN})
+function(_modos_parse_add_module_args out_path out_layer out_mode out_is_dir out_provides out_provides_excl out_requires)
+    cmake_parse_arguments(ADD "STATIC;DYNAMIC" "LAYER" "PROVIDES;PROVIDES_EXCLUSIVE;REQUIRES" ${ARGN})
 
     list(LENGTH ADD_UNPARSED_ARGUMENTS _nargs)
     if(NOT _nargs EQUAL 1)
@@ -130,12 +131,14 @@ function(_modos_parse_add_module_args out_path out_layer out_mode out_is_dir out
 
     string(JOIN "," _prov_csv ${ADD_PROVIDES})
     string(JOIN "," _prov_excl_csv ${ADD_PROVIDES_EXCLUSIVE})
+    string(JOIN "," _req_csv ${ADD_REQUIRES})
     set(${out_path} "${_resolved}" PARENT_SCOPE)
     set(${out_layer} "${ADD_LAYER}" PARENT_SCOPE)
     set(${out_mode} "${_mode}" PARENT_SCOPE)
     set(${out_is_dir} "${_is_dir}" PARENT_SCOPE)
     set(${out_provides} "${_prov_csv}" PARENT_SCOPE)
     set(${out_provides_excl} "${_prov_excl_csv}" PARENT_SCOPE)
+    set(${out_requires} "${_req_csv}" PARENT_SCOPE)
 endfunction()
 
 # -----------------------------------------------------------------------------
@@ -145,6 +148,7 @@ endfunction()
 #     [STATIC|DYNAMIC]
 #     [PROVIDES <caps...>]
 #     [PROVIDES_EXCLUSIVE <caps...>]
+#     [REQUIRES <caps...>]
 # )
 #
 # Append-only module registration. Accepts:
@@ -154,7 +158,7 @@ endfunction()
 #   - Pre-compiled dynamic binaries (.elf / .so -> build/rootfs/{modules,bin}/)
 # -----------------------------------------------------------------------------
 macro(modos_add_module)
-    _modos_parse_add_module_args(_mam_path _mam_layer _mam_mode _mam_is_dir _mam_prov _mam_prov_excl ${ARGN})
+    _modos_parse_add_module_args(_mam_path _mam_layer _mam_mode _mam_is_dir _mam_prov _mam_prov_excl _mam_req ${ARGN})
 
     if(_mam_is_dir AND EXISTS "${_mam_path}/default.conf")
         include("${_mam_path}/default.conf")
@@ -162,7 +166,7 @@ macro(modos_add_module)
 
     # Encode pending module entry with trailing |END sentinel so empty fields preserve indices.
     set_property(GLOBAL APPEND PROPERTY _MODOS_PENDING_MODULES
-        "${_mam_path}|${_mam_layer}|${_mam_mode}|${_mam_is_dir}|${_mam_prov}|${_mam_prov_excl}|END"
+        "${_mam_path}|${_mam_layer}|${_mam_mode}|${_mam_is_dir}|${_mam_prov}|${_mam_prov_excl}|${_mam_req}|END"
     )
 
     unset(_mam_path)
@@ -171,6 +175,7 @@ macro(modos_add_module)
     unset(_mam_is_dir)
     unset(_mam_prov)
     unset(_mam_prov_excl)
+    unset(_mam_req)
 endmacro()
 
 # Convenience .conf category helpers (forward optional PROVIDES / PROVIDES_EXCLUSIVE).
@@ -332,6 +337,9 @@ macro(modos_load_config)
     # 512B accommodates -O0 tickless idle + priority timeout PI de-boost callbacks.
     modos_set_default(CONFIG_IDLE_STACK_SIZE 512)
     modos_set_default(CONFIG_UART_IRQ_SAFE ON)
+    modos_set_default(CONFIG_SWTIMER_QUEUE_LEN 16)
+    modos_set_default(CONFIG_SWTIMER_TASK_PRIO 24)
+    modos_set_default(CONFIG_TASK_NOTIFY_COUNT 1)
 
     # 3. Resolve MOD_CONFIG (defaulting to configs/lm3s6965_rtos.conf if unset).
     if(NOT DEFINED MOD_CONFIG OR "${MOD_CONFIG}" STREQUAL "")
@@ -621,6 +629,28 @@ function(modos_validate_config)
         message(FATAL_ERROR
             "Invalid configuration: CONFIG_TASK_STACK_SIZE must be a positive power of 2 (got ${CONFIG_TASK_STACK_SIZE}).")
     endif()
+    if(NOT "${CONFIG_SWTIMER_QUEUE_LEN}" MATCHES "^[0-9]+$"
+       OR CONFIG_SWTIMER_QUEUE_LEN LESS 1)
+        message(FATAL_ERROR
+            "Invalid configuration: CONFIG_SWTIMER_QUEUE_LEN must be >= 1 (got '${CONFIG_SWTIMER_QUEUE_LEN}').")
+    endif()
+    if(NOT "${CONFIG_TASK_NOTIFY_COUNT}" MATCHES "^[0-9]+$"
+       OR CONFIG_TASK_NOTIFY_COUNT LESS 1)
+        message(FATAL_ERROR
+            "Invalid configuration: CONFIG_TASK_NOTIFY_COUNT must be >= 1 (got '${CONFIG_TASK_NOTIFY_COUNT}').")
+    endif()
+    if(NOT "${CONFIG_SWTIMER_TASK_PRIO}" MATCHES "^[0-9]+$")
+        message(FATAL_ERROR
+            "Invalid configuration: CONFIG_SWTIMER_TASK_PRIO must be a non-negative integer (got '${CONFIG_SWTIMER_TASK_PRIO}').")
+    endif()
+    get_property(_active_mods_val GLOBAL PROPERTY MODOS_ACTIVE_MODULES)
+    list(FIND _active_mods_val "SWTIMER_DAEMON" _swtimer_daemon_idx)
+    if(NOT _swtimer_daemon_idx EQUAL -1
+       AND CONFIG_SWTIMER_TASK_PRIO GREATER_EQUAL CONFIG_MAX_PRIORITIES)
+        message(FATAL_ERROR
+            "Invalid configuration: CONFIG_SWTIMER_TASK_PRIO (${CONFIG_SWTIMER_TASK_PRIO}) must be < "
+            "CONFIG_MAX_PRIORITIES (${CONFIG_MAX_PRIORITIES}) when SWTIMER_DAEMON is active.")
+    endif()
 
     # 5. Dynamic module guards
     get_property(_dyn_targets GLOBAL PROPERTY MODOS_DYNAMIC_TARGETS)
@@ -653,14 +683,36 @@ function(modos_validate_config)
             "Invalid configuration: CONFIG_TICKLESS_IDLE=ON requires a module declaring PROVIDES TIME.")
     endif()
 
-    # 6c. Synchronization & IPC capability guards (PROVIDES SYNC / IPC -> PROVIDES SCHED)
-    # Wait-queue blocking synchronization and IPC require an active scheduler capability.
+    # 6c. Synchronization, IPC & Notification capability guards (PROVIDES SYNC / IPC / NOTIFY -> PROVIDES SCHED)
+    # Wait-queue blocking synchronization, IPC, and task notifications require an active scheduler capability.
     _modos_has_cap(SYNC _has_sync)
     _modos_has_cap(IPC  _has_ipc)
     if((_has_sync OR _has_ipc) AND NOT _has_sched)
         message(FATAL_ERROR
             "Invalid configuration: SYNC and IPC modules require an active scheduler module (PROVIDES SCHED).")
     endif()
+    _modos_has_cap(NOTIFY _has_notify)
+    if(_has_notify AND NOT _has_sched)
+        message(FATAL_ERROR
+            "Invalid configuration: NOTIFY modules require an active scheduler module (PROVIDES SCHED).")
+    endif()
+
+    # 6d. Generic declarative REQUIRES validation across all registered modules
+    get_property(_mod_reqs GLOBAL PROPERTY MODOS_MODULE_REQUIREMENTS)
+    foreach(_entry IN LISTS _mod_reqs)
+        string(REPLACE "|" ";" _parts "${_entry}")
+        list(GET _parts 0 _req_mod)
+        list(GET _parts 1 _req_csv)
+        string(REPLACE "," ";" _req_caps "${_req_csv}")
+        foreach(_cap IN LISTS _req_caps)
+            _modos_has_cap("${_cap}" _cap_ok)
+            if(NOT _cap_ok)
+                message(FATAL_ERROR
+                    "Invalid configuration: module '${_req_mod}' requires capability '${_cap}', "
+                    "but no active module provides '${_cap}'.")
+            endif()
+        endforeach()
+    endforeach()
 
     # 7. Application or Loader requirement
     get_property(_layer4_mods GLOBAL PROPERTY MODOS_LAYER4_MODULES)
@@ -737,6 +789,7 @@ function(modos_finalize_config)
         list(GET _parts 3 _m_is_dir)
         list(GET _parts 4 _m_prov_csv)
         list(GET _parts 5 _m_prov_excl_csv)
+        list(GET _parts 6 _m_req_csv)
 
         set(_MODOS_CURRENT_LINK_MODE "${_m_mode}")
 
@@ -771,6 +824,10 @@ function(modos_finalize_config)
             if(NOT "${_m_prov_excl_csv}" STREQUAL "")
                 string(REPLACE "," ";" _m_prov_excl_list "${_m_prov_excl_csv}")
             endif()
+            set(_m_req_list "")
+            if(NOT "${_m_req_csv}" STREQUAL "")
+                string(REPLACE "," ";" _m_req_list "${_m_req_csv}")
+            endif()
 
             modos_define_module(
                 NAME "${_m_stem}"
@@ -778,6 +835,7 @@ function(modos_finalize_config)
                 ALLOW_DYNAMIC "${_m_allow_dyn}"
                 PROVIDES ${_m_prov_list}
                 PROVIDES_EXCLUSIVE ${_m_prov_excl_list}
+                REQUIRES ${_m_req_list}
                 SOURCES "${_m_path}"
             )
         endif()

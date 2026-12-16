@@ -18,6 +18,7 @@
  *   exceed half the counter range (`MOD_MAX_SLEEP_TICKS`).
  */
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "modos_autoconf.h"
@@ -37,6 +38,55 @@ typedef int32_t  mod_s_tick_t;
 #endif
 
 /*
+ * Libgcc-free 64-bit unsigned division by a 32-bit divisor (`n / d`, with
+ * optional remainder `*out_rem = n % d`). Uses constant shifts by `1` to
+ * reduce `n <= UINT32_MAX` before executing native 32-bit `rem32 / d`,
+ * avoiding `__aeabi_uldivmod` on 32-bit ARMv7-M targets under `-nostdlib -O0`.
+ * Safe for arbitrary `n` up to `UINT64_MAX`.
+ */
+static inline uint64_t _mod_time_div_u64_u32(uint64_t n,
+                                             uint32_t d,
+                                             uint32_t *out_rem)
+{
+	if (d == 0U) {
+		if (out_rem != NULL) {
+			*out_rem = 0U;
+		}
+		return 0ULL;
+	}
+
+	uint64_t q = 0ULL;
+	if (n > (uint64_t)UINT32_MAX) {
+		uint64_t denom = (uint64_t)d;
+		uint64_t bit = 1ULL;
+
+		while ((denom < n) && ((denom >> 63) == 0ULL)) {
+			denom <<= 1;
+			bit <<= 1;
+		}
+
+		while (n > (uint64_t)UINT32_MAX) {
+			if (n >= denom) {
+				n -= denom;
+				q |= bit;
+			}
+			if (bit == 1ULL) {
+				break;
+			}
+			denom >>= 1;
+			bit >>= 1;
+		}
+	}
+
+	uint32_t rem32 = (uint32_t)n;
+	uint32_t q32 = rem32 / d;
+	if (out_rem != NULL) {
+		*out_rem = rem32 - (q32 * d);
+	}
+	return q + (uint64_t)q32;
+}
+
+/*
  * Capability-gated removability (MOD_HAS_TIME):
  *   - When `MOD_HAS_TIME == 1` (`kernel/time` active), emits extern declarations.
  *   - When `MOD_HAS_TIME == 0`, requires `CONFIG_SYSCLK_HZ` from board
@@ -48,6 +98,12 @@ typedef int32_t  mod_s_tick_t;
 
 mod_tick_t os_get_ticks(void);
 void os_sleep_ms(uint32_t ms);
+uint64_t os_uptime_ns(void);
+
+static inline uint64_t os_uptime_ms(void)
+{
+	return _mod_time_div_u64_u32(os_uptime_ns(), 1000000U, NULL);
+}
 
 #else /* !MOD_HAS_TIME */
 
@@ -58,6 +114,16 @@ void os_sleep_ms(uint32_t ms);
 static inline mod_tick_t os_get_ticks(void)
 {
 	return (mod_tick_t)0U;
+}
+
+static inline uint64_t os_uptime_ns(void)
+{
+	return 0ULL;
+}
+
+static inline uint64_t os_uptime_ms(void)
+{
+	return 0ULL;
 }
 
 /*

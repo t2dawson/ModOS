@@ -277,6 +277,7 @@ endfunction()
 #     [ALLOW_DYNAMIC <TRUE|FALSE>]
 #     [PROVIDES <cap1> <cap2>...]
 #     [PROVIDES_EXCLUSIVE <cap1> <cap2>...]
+#     [REQUIRES <cap1> <cap2>...]
 #     [SOURCES <files...>]
 #     [INCLUDE_DIRS <dirs...>]
 # )
@@ -288,7 +289,7 @@ function(modos_define_module)
     cmake_parse_arguments(MOD
         ""
         "NAME;LAYER;ALLOW_DYNAMIC"
-        "PROVIDES;PROVIDES_EXCLUSIVE;SOURCES;INCLUDE_DIRS"
+        "PROVIDES;PROVIDES_EXCLUSIVE;REQUIRES;SOURCES;INCLUDE_DIRS"
         ${ARGN}
     )
 
@@ -320,6 +321,20 @@ function(modos_define_module)
     set_property(GLOBAL APPEND PROPERTY MODOS_ACTIVE_MODULES "${_upper_name}")
     set_property(GLOBAL APPEND PROPERTY "MODOS_LAYER${MOD_LAYER}_MODULES" "${MOD_NAME}")
     _modos_register_capabilities("${MOD_NAME}" "${MOD_PROVIDES}" "${MOD_PROVIDES_EXCLUSIVE}")
+
+    # Record normalized, deduplicated REQUIRES capability dependencies for configure-time validation.
+    if(MOD_REQUIRES)
+        set(_seen_reqs "")
+        foreach(_req IN LISTS MOD_REQUIRES)
+            _modos_normalize_macro_name("${_req}" _req_upper)
+            list(FIND _seen_reqs "${_req_upper}" _already_req)
+            if(_already_req EQUAL -1)
+                list(APPEND _seen_reqs "${_req_upper}")
+            endif()
+        endforeach()
+        string(JOIN "," _req_csv ${_seen_reqs})
+        set_property(GLOBAL APPEND PROPERTY MODOS_MODULE_REQUIREMENTS "${MOD_NAME}|${_req_csv}")
+    endif()
 
     set(_target "modos_${MOD_NAME}")
 
@@ -584,7 +599,7 @@ endfunction()
 
 # Layer 0: CPU Architecture (strictly STATIC). Exports headers to Layer 0 & Layer 1.
 function(modos_define_arch)
-    cmake_parse_arguments(ARG "" "NAME" "PROVIDES;PROVIDES_EXCLUSIVE;SOURCES;INCLUDE_DIRS" ${ARGN})
+    cmake_parse_arguments(ARG "" "NAME" "PROVIDES;PROVIDES_EXCLUSIVE;REQUIRES;SOURCES;INCLUDE_DIRS" ${ARGN})
     if(NOT ARG_INCLUDE_DIRS)
         set(ARG_INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
@@ -599,13 +614,14 @@ function(modos_define_arch)
         ALLOW_DYNAMIC FALSE
         PROVIDES ${ARG_PROVIDES}
         PROVIDES_EXCLUSIVE ${ARG_PROVIDES_EXCLUSIVE}
+        REQUIRES ${ARG_REQUIRES}
         SOURCES ${ARG_SOURCES}
     )
 endfunction()
 
 # Layer 0: SoC Registers & Stateless Primitives (strictly STATIC). Exports to Layer 0 & Layer 1.
 function(modos_define_soc)
-    cmake_parse_arguments(ARG "" "NAME" "PROVIDES;PROVIDES_EXCLUSIVE;SOURCES;INCLUDE_DIRS" ${ARGN})
+    cmake_parse_arguments(ARG "" "NAME" "PROVIDES;PROVIDES_EXCLUSIVE;REQUIRES;SOURCES;INCLUDE_DIRS" ${ARGN})
     if(NOT ARG_INCLUDE_DIRS)
         set(ARG_INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
@@ -620,6 +636,7 @@ function(modos_define_soc)
         ALLOW_DYNAMIC FALSE
         PROVIDES ${ARG_PROVIDES}
         PROVIDES_EXCLUSIVE ${ARG_PROVIDES_EXCLUSIVE}
+        REQUIRES ${ARG_REQUIRES}
         SOURCES ${ARG_SOURCES}
     )
 endfunction()
@@ -630,7 +647,7 @@ endfunction()
 # CONFIG_SYSCLK_HZ for modos_autoconf.h.
 function(modos_define_board)
     cmake_parse_arguments(ARG "" "NAME;LINKER_SCRIPT;BOARD_CONFIG_H;BOARD_CMAKE"
-        "PROVIDES;PROVIDES_EXCLUSIVE;SOURCES;INCLUDE_DIRS" ${ARGN})
+        "PROVIDES;PROVIDES_EXCLUSIVE;REQUIRES;SOURCES;INCLUDE_DIRS" ${ARGN})
     if(NOT ARG_INCLUDE_DIRS)
         set(ARG_INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
@@ -686,13 +703,14 @@ function(modos_define_board)
         ALLOW_DYNAMIC FALSE
         PROVIDES ${ARG_PROVIDES}
         PROVIDES_EXCLUSIVE ${ARG_PROVIDES_EXCLUSIVE}
+        REQUIRES ${ARG_REQUIRES}
         SOURCES ${ARG_SOURCES}
     )
 endfunction()
 
 # Layer 0: Language-Agnostic Runtime Startup (Assembly, C, C++20, or Rust; strictly STATIC).
 function(modos_define_runtime)
-    cmake_parse_arguments(ARG "" "NAME" "PROVIDES;PROVIDES_EXCLUSIVE;SOURCES;INCLUDE_DIRS" ${ARGN})
+    cmake_parse_arguments(ARG "" "NAME" "PROVIDES;PROVIDES_EXCLUSIVE;REQUIRES;SOURCES;INCLUDE_DIRS" ${ARGN})
     set_property(GLOBAL PROPERTY MODOS_HAS_RUNTIME TRUE)
     modos_define_module(
         NAME "${ARG_NAME}"
@@ -700,6 +718,7 @@ function(modos_define_runtime)
         ALLOW_DYNAMIC FALSE
         PROVIDES ${ARG_PROVIDES}
         PROVIDES_EXCLUSIVE ${ARG_PROVIDES_EXCLUSIVE}
+        REQUIRES ${ARG_REQUIRES}
         SOURCES ${ARG_SOURCES}
         INCLUDE_DIRS ${ARG_INCLUDE_DIRS}
     )
@@ -707,13 +726,14 @@ endfunction()
 
 # Layer 1: Hardware Abstraction Layer Unit (strictly STATIC).
 function(modos_define_hal)
-    cmake_parse_arguments(ARG "" "NAME" "PROVIDES;PROVIDES_EXCLUSIVE;SOURCES;INCLUDE_DIRS" ${ARGN})
+    cmake_parse_arguments(ARG "" "NAME" "PROVIDES;PROVIDES_EXCLUSIVE;REQUIRES;SOURCES;INCLUDE_DIRS" ${ARGN})
     modos_define_module(
         NAME "${ARG_NAME}"
         LAYER 1
         ALLOW_DYNAMIC FALSE
         PROVIDES ${ARG_PROVIDES}
         PROVIDES_EXCLUSIVE ${ARG_PROVIDES_EXCLUSIVE}
+        REQUIRES ${ARG_REQUIRES}
         SOURCES ${ARG_SOURCES}
         INCLUDE_DIRS ${ARG_INCLUDE_DIRS}
     )
@@ -721,7 +741,7 @@ endfunction()
 
 # Layer 2: Kernel Core / Subsystem (defaults ALLOW_DYNAMIC FALSE; subsystems may opt in).
 function(modos_define_kernel)
-    cmake_parse_arguments(ARG "" "NAME;ALLOW_DYNAMIC" "PROVIDES;PROVIDES_EXCLUSIVE;SOURCES;INCLUDE_DIRS" ${ARGN})
+    cmake_parse_arguments(ARG "" "NAME;ALLOW_DYNAMIC" "PROVIDES;PROVIDES_EXCLUSIVE;REQUIRES;SOURCES;INCLUDE_DIRS" ${ARGN})
     if(NOT DEFINED ARG_ALLOW_DYNAMIC)
         set(ARG_ALLOW_DYNAMIC FALSE)
     endif()
@@ -731,6 +751,7 @@ function(modos_define_kernel)
         ALLOW_DYNAMIC "${ARG_ALLOW_DYNAMIC}"
         PROVIDES ${ARG_PROVIDES}
         PROVIDES_EXCLUSIVE ${ARG_PROVIDES_EXCLUSIVE}
+        REQUIRES ${ARG_REQUIRES}
         SOURCES ${ARG_SOURCES}
         INCLUDE_DIRS ${ARG_INCLUDE_DIRS}
     )
@@ -738,7 +759,7 @@ endfunction()
 
 # Layer 3: Device Driver (defaults ALLOW_DYNAMIC TRUE).
 function(modos_define_driver)
-    cmake_parse_arguments(ARG "" "NAME;ALLOW_DYNAMIC" "PROVIDES;PROVIDES_EXCLUSIVE;SOURCES;INCLUDE_DIRS" ${ARGN})
+    cmake_parse_arguments(ARG "" "NAME;ALLOW_DYNAMIC" "PROVIDES;PROVIDES_EXCLUSIVE;REQUIRES;SOURCES;INCLUDE_DIRS" ${ARGN})
     if(NOT DEFINED ARG_ALLOW_DYNAMIC)
         set(ARG_ALLOW_DYNAMIC TRUE)
     endif()
@@ -748,6 +769,7 @@ function(modos_define_driver)
         ALLOW_DYNAMIC "${ARG_ALLOW_DYNAMIC}"
         PROVIDES ${ARG_PROVIDES}
         PROVIDES_EXCLUSIVE ${ARG_PROVIDES_EXCLUSIVE}
+        REQUIRES ${ARG_REQUIRES}
         SOURCES ${ARG_SOURCES}
         INCLUDE_DIRS ${ARG_INCLUDE_DIRS}
     )
@@ -755,7 +777,7 @@ endfunction()
 
 # Layer 4: User Application / Microkernel Service (defaults ALLOW_DYNAMIC TRUE).
 function(modos_define_app)
-    cmake_parse_arguments(ARG "" "NAME;ALLOW_DYNAMIC" "PROVIDES;PROVIDES_EXCLUSIVE;SOURCES;INCLUDE_DIRS" ${ARGN})
+    cmake_parse_arguments(ARG "" "NAME;ALLOW_DYNAMIC" "PROVIDES;PROVIDES_EXCLUSIVE;REQUIRES;SOURCES;INCLUDE_DIRS" ${ARGN})
     if(NOT DEFINED ARG_ALLOW_DYNAMIC)
         set(ARG_ALLOW_DYNAMIC TRUE)
     endif()
@@ -765,6 +787,7 @@ function(modos_define_app)
         ALLOW_DYNAMIC "${ARG_ALLOW_DYNAMIC}"
         PROVIDES ${ARG_PROVIDES}
         PROVIDES_EXCLUSIVE ${ARG_PROVIDES_EXCLUSIVE}
+        REQUIRES ${ARG_REQUIRES}
         SOURCES ${ARG_SOURCES}
         INCLUDE_DIRS ${ARG_INCLUDE_DIRS}
     )

@@ -36,10 +36,10 @@ ModOS/
 ├── boards/     # Layer 0 BSP: board.cmake, board_config.h, linker.ld (lm3s6965evb/)
 ├── runtime/    # Layer 0 BSP: language-agnostic .data/.bss + .mod_init startup (runtime.c)
 ├── hal/        # Layer 1: exclusive system HALs (cpu/, mem/, timer/) & multi-instance bus HALs (uart/)
-├── kernel/     # Layer 2: boot_rtos/, boot_baremetal/, bus/, time/, sched_rr/, sched_prio/, sync/, ipc/, device/, io/
+├── kernel/     # Layer 2: boot_rtos/, boot_baremetal/, bus/, time/, sched_rr/, sched_prio/, sync/, ipc/, swtimer_daemon/, swtimer_isr/, notify/, device/, io/
 ├── drivers/    # Layer 3: bus-agnostic device drivers (console/ — zero silicon/HAL includes)
 ├── examples/   # Layer 4: isolated user applications (+ standalone build/sdk/ export)
-├── tests/      # Layer 2/4 verification probes (e.g., stage4_irq_probe)
+├── tests/      # Layer 2/4 verification probes (e.g., irq_probe)
 └── docs/       # Architecture, configuration, module authoring, and rubric docs
 ```
 
@@ -76,12 +76,30 @@ qemu-system-arm -M lm3s6965evb -nographic -icount shift=3 -kernel build/kernel.e
 
 ### 1b. O(1) Priority RTOS, Sync & IPC Suite (`configs/lm3s6965_rtos_prio.conf`)
 
-Runs `kernel/sched_prio` (`CONFIG_MAX_PRIORITIES=32`, `CONFIG_IDLE_STACK_SIZE=512`), `kernel/sync` (`k_spinlock_t`, `k_sem_t`, `k_mutex_t` with priority inheritance), `kernel/ipc` (`k_msgq_t`), `tests/stage4_irq_probe`, and `examples/03_rtos_sync_ipc` (compatible with `-DCONFIG_TICKLESS_IDLE=ON`):
+Runs `kernel/sched_prio` (`CONFIG_MAX_PRIORITIES=32`, `CONFIG_IDLE_STACK_SIZE=512`), `kernel/sync` (`k_spinlock_t`, `k_sem_t`, `k_mutex_t` with priority inheritance), `kernel/ipc` (`k_msgq_t`), `tests/irq_probe`, and `examples/03_rtos_sync_ipc` (compatible with `-DCONFIG_TICKLESS_IDLE=ON`):
 
 ```bash
 cmake -B build_prio -DMOD_CONFIG=configs/lm3s6965_rtos_prio.conf
 cmake --build build_prio
 qemu-system-arm -M lm3s6965evb -nographic -icount shift=3 -kernel build_prio/kernel.elf
+```
+
+### 1c. Stage 4.5 Software Timers, Task Notifications & Mailbox IPC
+
+- **Priority RTOS + Software Timer Daemon & Notifications (`configs/lm3s6965_rtos_stage4_5.conf`):** Runs `kernel/sched_prio`, `kernel/swtimer_daemon` (`CONFIG_SWTIMER_QUEUE_LEN=16`, `CONFIG_SWTIMER_TASK_PRIO=24`), `kernel/notify` (`CONFIG_TASK_NOTIFY_COUNT=2`), `kernel/ipc` (`k_msgq_overwrite*`, `k_msgq_peek*`), `os_uptime_ns`/`os_uptime_ms`, `tests/irq_probe`, and `examples/04_rtos_swtimer_notify` (compatible with `-DCONFIG_TICKLESS_IDLE=ON`):
+
+```bash
+cmake -B build_s45 -DMOD_CONFIG=configs/lm3s6965_rtos_stage4_5.conf
+cmake --build build_s45
+qemu-system-arm -M lm3s6965evb -nographic -icount shift=3 -kernel build_s45/kernel.elf
+```
+
+- **Round-Robin RTOS + Direct-ISR Software Timers (`configs/lm3s6965_rtos_rr_swtimer_isr.conf`):** Swaps `kernel/swtimer_daemon` for scheduler-free `kernel/swtimer_isr` alongside `kernel/sched_rr`, `kernel/notify`, `tests/irq_probe`, and `examples/05_swtimer_isr_demo`:
+
+```bash
+cmake -B build_rr_isr -DMOD_CONFIG=configs/lm3s6965_rtos_rr_swtimer_isr.conf
+cmake --build build_rr_isr
+qemu-system-arm -M lm3s6965evb -nographic -icount shift=3 -kernel build_rr_isr/kernel.elf
 ```
 
 ### 2. Bare-Metal Kernel Services (`configs/lm3s6965_baremetal.conf`)
@@ -92,6 +110,14 @@ Runs `MOD_KERNEL=baremetal` (HAL + `.mod_init` drivers + `main()` -> `hal_cpu_id
 cmake -B build_bm -DMOD_CONFIG=configs/lm3s6965_baremetal.conf
 cmake --build build_bm
 qemu-system-arm -M lm3s6965evb -nographic -icount shift=3 -kernel build_bm/kernel.elf
+```
+
+For **Bare-Metal + Direct-ISR Software Timers** (`configs/lm3s6965_baremetal_swtimer_isr.conf`, running `kernel/swtimer_isr` with `k_time_register_wake_probe()`, `tests/irq_probe`, and `examples/05_swtimer_isr_demo`):
+
+```bash
+cmake -B build_bm_isr -DMOD_CONFIG=configs/lm3s6965_baremetal_swtimer_isr.conf
+cmake --build build_bm_isr
+qemu-system-arm -M lm3s6965evb -nographic -icount shift=3 -kernel build_bm_isr/kernel.elf
 ```
 
 ### 3. Raw Zero-Kernel / Zero-HAL Mode (`configs/lm3s6965_raw.conf`)
@@ -110,7 +136,7 @@ qemu-system-arm -M lm3s6965evb -nographic -icount shift=3 -kernel build_raw/kern
 
 `ModOS` grows incrementally across architectural stages while tracking seven system-level milestones (with every new capability kept modular, swappable, and removable):
 
-- **Milestone 1:** Full FreeRTOS feature parity on ARM Cortex-M3 (tickless idle [done], O(1) priority scheduling, sync & fixed-size IPC [done], software timers, MPU & syscalls, modular allocation)
+- **Milestone 1:** Full FreeRTOS feature parity on ARM Cortex-M3 (tickless idle [done], O(1) priority scheduling, sync & fixed-size/mailbox IPC [done], software timers & direct-to-task notifications [done], MPU & syscalls, modular allocation)
 - **Milestone 2:** FreeRTOS parity on RISC-V
 - **Milestone 3:** FreeRTOS parity on ARM64 (`AArch64`)
 - **Milestone 4:** Kernel booted to interactive terminal with basic commands

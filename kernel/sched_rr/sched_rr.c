@@ -298,10 +298,21 @@ static int _rr_os_task_create_prio_impl(os_task_fn_t entry, uint8_t prio)
 	return rr_sched_create_task((hal_task_entry_t)entry);
 }
 
+/* Validate `task_id` (`OS_TASK_SELF` or active user slot 1..CONFIG_MAX_TASKS-1); return 0 or OS_EINVAL. */
 static int rr_os_task_get_prio(int task_id)
 {
-	(void)task_id;
-	return 0;
+	hal_irq_state_t key = hal_irq_save();
+	const tcb_t *target = NULL;
+
+	if (task_id == OS_TASK_SELF) {
+		target = current_tcb;
+	} else if (task_id >= 1 && task_id < (int)CONFIG_MAX_TASKS &&
+	           tasks[task_id].state != TASK_UNUSED) {
+		target = &tasks[task_id];
+	}
+
+	hal_irq_restore(key);
+	return (target == NULL) ? (int)OS_EINVAL : 0;
 }
 
 static bool rr_sched_is_started(void)
